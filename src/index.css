@@ -1,0 +1,82 @@
+@import "tailwindcss";
+
+@theme {
+  --font-sans: "Plus Jakarta Sans", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  --font-mono: "IBM Plex Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+
+  --color-navy-950: #0F1722;
+  --color-navy-900: #17212D;
+  --color-navy-800: #1F2D3D;
+  --color-teal-700: #0F766E;
+  --color-teal-800: #115E59;
+  --color-medical-600: #2563EB;
+  --color-canvas: #F4F6F9;
+  --color-border-clinical: #DCE2EA;
+}
+
+@layer base {
+  html,
+  body,
+  #root {
+    height: 100%;
+    font-family: var(--font-sans);
+  }
+
+  button:not(:disabled),
+  [role="button"]:not([aria-disabled="true"]),
+  select:not(:disabled) {
+    cursor: pointer;
+  }
+
+  :focus-visible {
+    outline: 2px solid #0F766E;
+    outline-offset: 2px;
+  }
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+/* Subtle clinical scrollbars */
+.clinical-scroll::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+.clinical-scroll::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+.clinical-scroll::-webkit-scrollbar-thumb {
+  background: #CBD5E1;
+  border-radius: 3px;
+}
+
+.clinical-scroll::-webkit-scrollbar-thumb:hover {
+  background: #94A3B8;
+}
+
+.dicom-scroll::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+.dicom-scroll::-webkit-scrollbar-track {
+  background: #0B1117;
+}
+
+.dicom-scroll::-webkit-scrollbar-thumb {
+  background: #2C3A4A;
+  border-radius: 3px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
+}

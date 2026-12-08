@@ -1,0 +1,6 @@
+{
+  "name": "OCTRAY",
+  "description": "AI-assisted radiology reporting platform prototype for structured report drafting, imaging review, physician approval, and PDF export.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
