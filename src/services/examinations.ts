@@ -256,7 +256,6 @@ function mapExamToRecord(
     studyFile,
     latestSubmittedReport: latestReport,
     submittedReports,
-    series: [],
     templateId:
       latestReport?.content.templateId || 'tpl-standard-structured',
     currentFields,

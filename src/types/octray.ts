@@ -6,28 +6,6 @@ export type ModalityType = 'CT' | 'MRI' | 'XR' | 'US';
 
 export type ExaminationType = 'CT Abdomen Pelvis';
 
-export type PhantomType =
-  | 'chest-pa'
-  | 'chest-lat'
-  | 'ct-head'
-  | 'mri-knee'
-  | 'ct-abdomen'
-  | 'mri-spine';
-
-export interface StudySeries {
-  id: string;
-  name: string;
-  description: string;
-  sliceCount: number;
-  phantomType: PhantomType;
-  defaultWW: number;
-  defaultWL: number;
-  uploadedVolumeId?: string;
-  sourceFormat?: 'DICOM' | 'NIFTI';
-  sourceFileName?: string;
-  dimensionsLabel?: string;
-}
-
 export type ReportSectionKey =
   | 'findings'
   | 'impression'
@@ -102,7 +80,6 @@ export interface ExaminationRecord {
   studyFile?: DbStudyFileMeta | null;
   latestSubmittedReport?: SubmittedReportRecord | null;
   submittedReports?: SubmittedReportRecord[];
-  series: StudySeries[];
   templateId: string;
   currentFields: ReportFields;
   fieldOrigin: AiFieldOrigin;
