@@ -3,6 +3,8 @@ import { RotateCcw, Save, SlidersHorizontal, Stethoscope } from 'lucide-react';
 import { OctraySettings } from '../../types/octray';
 import { Organization, UserProfile } from '../../lib/supabase';
 import { DoctorsPanel } from '../settings/DoctorsPanel';
+import { AiDiagnosticsPanel } from '../settings/AiDiagnosticsPanel';
+import { StudyDebugPanel } from '../settings/StudyDebugPanel';
 
 interface SettingsScreenProps {
   settings: OctraySettings;
@@ -109,7 +111,8 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
       {isAdmin && activeTab === 'doctors' ? (
         <DoctorsPanel profile={profile} onNotify={onNotify} />
       ) : (
-        <form onSubmit={handleSubmit} className="space-y-6">
+        <div className="space-y-6">
+          <form onSubmit={handleSubmit} className="space-y-6">
           {/* User Profile */}
           <section className="rounded-lg border border-[#DCE2EA] bg-white p-5 space-y-4">
             <h2 className="text-base font-semibold text-[#17212D]">
@@ -279,7 +282,11 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
             <span>Save preferences</span>
           </button>
         </div>
-      </form>
+          </form>
+
+          <AiDiagnosticsPanel />
+          {isAdmin && <StudyDebugPanel />}
+        </div>
       )}
     </div>
   );
