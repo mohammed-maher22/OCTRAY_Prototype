@@ -1,12 +1,16 @@
-import React, { useState } from 'react';
-import { RotateCcw, Save } from 'lucide-react';
+import React, { useEffect, useState } from 'react';
+import { RotateCcw, Save, SlidersHorizontal, Stethoscope } from 'lucide-react';
 import { OctraySettings, ReportTemplate } from '../../types/octray';
+import { Organization, UserProfile } from '../../lib/supabase';
+import { DoctorsPanel } from '../settings/DoctorsPanel';
 
 interface SettingsScreenProps {
   settings: OctraySettings;
   templates: ReportTemplate[];
+  profile: UserProfile;
+  organization: Organization;
   onSaveSettings: (next: OctraySettings) => void;
-  onRequestResetDemo: () => void;
+  onRequestResetPreferences: () => void;
   onNotify: (
     title: string,
     description?: string,
@@ -14,14 +18,30 @@ interface SettingsScreenProps {
   ) => void;
 }
 
+type SettingsTab = 'general' | 'doctors';
+
 export const SettingsScreen: React.FC<SettingsScreenProps> = ({
   settings,
   templates,
+  profile,
+  organization,
   onSaveSettings,
-  onRequestResetDemo,
+  onRequestResetPreferences,
   onNotify,
 }) => {
+  const isAdmin = profile.role === 'admin';
+  const [activeTab, setActiveTab] = useState<SettingsTab>('general');
   const [form, setForm] = useState<OctraySettings>(settings);
+
+  useEffect(() => {
+    setForm(settings);
+  }, [settings]);
+
+  useEffect(() => {
+    if (!isAdmin && activeTab === 'doctors') {
+      setActiveTab('general');
+    }
+  }, [isAdmin, activeTab]);
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
@@ -35,26 +55,68 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
         <div>
           <h1 className="text-2xl font-bold tracking-tight text-[#17212D]">Settings</h1>
           <p className="mt-1 text-sm text-[#64748B]">
-            Configure radiologist profile, department metadata, and local prototype preferences.
+            {organization.name} · Signed in as {profile.full_name} (
+            {isAdmin ? 'Institution Admin' : 'Radiologist'})
           </p>
         </div>
 
         <button
           type="button"
-          onClick={onRequestResetDemo}
+          onClick={onRequestResetPreferences}
           className="inline-flex items-center gap-2 rounded-lg border border-[#DCE2EA] bg-white px-3.5 py-2 text-xs font-medium text-[#B91C1C] hover:bg-[#FEF2F2] hover:border-[#FECACA] transition-colors"
         >
           <RotateCcw className="w-3.5 h-3.5" aria-hidden="true" />
-          <span>Reset Demo Data</span>
+          <span>Reset Preferences</span>
         </button>
       </div>
 
-      <form onSubmit={handleSubmit} className="space-y-6">
-        {/* User Profile */}
-        <section className="rounded-lg border border-[#DCE2EA] bg-white p-5 space-y-4">
-          <h2 className="text-base font-semibold text-[#17212D]">
-            Radiologist Profile (Fictional Demo User)
-          </h2>
+      {isAdmin && (
+        <div
+          className="flex items-center gap-1 border-b border-[#DCE2EA]"
+          role="tablist"
+          aria-label="Settings sections"
+        >
+          <button
+            type="button"
+            role="tab"
+            aria-selected={activeTab === 'general'}
+            onClick={() => setActiveTab('general')}
+            className={`inline-flex items-center gap-2 border-b-2 px-4 py-2.5 text-sm font-semibold transition-colors ${
+              activeTab === 'general'
+                ? 'border-[#0F766E] text-[#0F766E]'
+                : 'border-transparent text-[#64748B] hover:text-[#17212D]'
+            }`}
+          >
+            <SlidersHorizontal className="w-4 h-4" aria-hidden="true" />
+            <span>General</span>
+          </button>
+
+          <button
+            type="button"
+            role="tab"
+            aria-selected={activeTab === 'doctors'}
+            onClick={() => setActiveTab('doctors')}
+            className={`inline-flex items-center gap-2 border-b-2 px-4 py-2.5 text-sm font-semibold transition-colors ${
+              activeTab === 'doctors'
+                ? 'border-[#0F766E] text-[#0F766E]'
+                : 'border-transparent text-[#64748B] hover:text-[#17212D]'
+            }`}
+          >
+            <Stethoscope className="w-4 h-4" aria-hidden="true" />
+            <span>Doctors</span>
+          </button>
+        </div>
+      )}
+
+      {isAdmin && activeTab === 'doctors' ? (
+        <DoctorsPanel profile={profile} onNotify={onNotify} />
+      ) : (
+        <form onSubmit={handleSubmit} className="space-y-6">
+          {/* User Profile */}
+          <section className="rounded-lg border border-[#DCE2EA] bg-white p-5 space-y-4">
+            <h2 className="text-base font-semibold text-[#17212D]">
+              Radiologist Profile
+            </h2>
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
             <div>
               <label className="block text-xs font-medium text-[#17212D] mb-1">
@@ -245,7 +307,7 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
 
         <div className="flex items-center justify-between gap-4">
           <p className="text-xs text-[#64748B]">
-            Prototype settings are stored locally in this browser. Do not enter real patient data.
+            Workstation preferences, templates, and smart presets are stored locally in this browser.
           </p>
           <button
             type="submit"
@@ -256,6 +318,7 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
           </button>
         </div>
       </form>
+      )}
     </div>
   );
 };

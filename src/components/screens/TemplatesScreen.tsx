@@ -36,14 +36,7 @@ const MODALITY_OPTIONS: Array<ModalityType | 'All'> = [
   'US',
 ];
 
-const EXAM_TYPE_OPTIONS: Array<ExaminationType | 'All'> = [
-  'All',
-  'Chest Radiograph (PA & Lateral)',
-  'CT Head without Contrast',
-  'MRI Knee (Right)',
-  'CT Abdomen & Pelvis with Contrast',
-  'MRI Lumbar Spine',
-];
+const EXAM_TYPE_OPTIONS: Array<ExaminationType> = ['CT Abdomen Pelvis'];
 
 export const TemplatesScreen: React.FC<TemplatesScreenProps> = ({
   templates,
@@ -122,7 +115,7 @@ export const TemplatesScreen: React.FC<TemplatesScreenProps> = ({
       id: `tpl-${Date.now()}`,
       name: '',
       modality: 'All',
-      examinationType: 'All',
+      examinationType: 'CT Abdomen Pelvis',
       isDefault: false,
       normalPresetFields: {
         findings:
@@ -293,7 +286,7 @@ export const TemplatesScreen: React.FC<TemplatesScreenProps> = ({
                 <option value="ALL">All Exam Types</option>
                 {EXAM_TYPE_OPTIONS.map((ex) => (
                   <option key={ex} value={ex}>
-                    {ex === 'All' ? 'All Examinations' : ex}
+                    {ex}
                   </option>
                 ))}
               </select>
@@ -443,28 +436,18 @@ export const TemplatesScreen: React.FC<TemplatesScreenProps> = ({
 
               <div>
                 <label
-                  htmlFor="template-exam-type-select"
+                  htmlFor="template-exam-type-readonly"
                   className="block text-xs font-medium text-[#17212D] mb-1"
                 >
                   Examination Type
                 </label>
-                <select
-                  id="template-exam-type-select"
-                  value={draft.examinationType}
-                  onChange={(e) =>
-                    setDraft({
-                      ...draft,
-                      examinationType: e.target.value as ExaminationType | 'All',
-                    })
-                  }
-                  className="w-full rounded-lg border border-[#DCE2EA] bg-white px-3 py-2 text-sm text-[#17212D] focus:border-[#0F766E] focus:outline-none"
-                >
-                  {EXAM_TYPE_OPTIONS.map((ex) => (
-                    <option key={ex} value={ex}>
-                      {ex === 'All' ? 'All Examination Types' : ex}
-                    </option>
-                  ))}
-                </select>
+                <input
+                  id="template-exam-type-readonly"
+                  type="text"
+                  value="CT Abdomen Pelvis"
+                  readOnly
+                  className="w-full rounded-lg border border-[#DCE2EA] bg-[#F8FAFC] px-3 py-2 text-sm text-[#475569] focus:outline-none cursor-default"
+                />
               </div>
             </div>
 

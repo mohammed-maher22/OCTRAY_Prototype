@@ -1,10 +1,11 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import {
   AlertCircle,
+  AlertTriangle,
   Download,
-  FilePlus2,
   FileText,
-  ShieldCheck,
+  Loader2,
+  Send,
   X,
 } from 'lucide-react';
 import {
@@ -17,6 +18,7 @@ import {
 import {
   buildStructuredReportData,
   downloadReportPdf,
+  formatClinicalDateTime,
   getPdfFilename,
 } from '../../services/pdfGenerator';
 import { richHtmlToPlainText } from '../../utils/richText';
@@ -30,10 +32,13 @@ interface ReportPreviewModalProps {
   template?: ReportTemplate;
   draftFields: ReportFields;
   fieldOrigin: AiFieldOrigin;
+  readOnlyPreview?: boolean;
+  isSubmitting?: boolean;
+  newerVersionWarning?: string | null;
   onClose: () => void;
-  onMarkAllReviewed: () => void;
-  onApproveAndFinalize: () => void;
-  onCreateNewVersion: () => void;
+  onMarkAllReviewed?: () => void;
+  onCheckConflictBeforeSubmit?: () => Promise<string | null>;
+  onSubmitReport?: () => Promise<boolean>;
   onNotify: (
     title: string,
     description?: string,
@@ -48,15 +53,24 @@ export const ReportPreviewModal: React.FC<ReportPreviewModalProps> = ({
   template,
   draftFields,
   fieldOrigin,
+  readOnlyPreview = false,
+  isSubmitting = false,
+  newerVersionWarning = null,
   onClose,
   onMarkAllReviewed,
-  onApproveAndFinalize,
-  onCreateNewVersion,
+  onCheckConflictBeforeSubmit,
+  onSubmitReport,
   onNotify,
 }) => {
-  const [confirmApproveOpen, setConfirmApproveOpen] = useState(false);
+  const [confirmSubmitOpen, setConfirmSubmitOpen] = useState(false);
+  const [checkingConflict, setCheckingConflict] = useState(false);
+  const [dialogConflictWarning, setDialogConflictWarning] = useState<string | null>(
+    newerVersionWarning
+  );
 
-  const isDone = exam.phase === 'Done';
+  useEffect(() => {
+    setDialogConflictWarning(newerVersionWarning);
+  }, [newerVersionWarning]);
 
   const structuredReport = useMemo(
     () => buildStructuredReportData(exam, settings, template, draftFields),
@@ -90,22 +104,46 @@ export const ReportPreviewModal: React.FC<ReportPreviewModalProps> = ({
       .map(([key]) => labels[key] || key);
   }, [fieldOrigin]);
 
-  const canApprove =
-    !isDone &&
+  const canSubmit =
+    !readOnlyPreview &&
+    Boolean(onSubmitReport) &&
+    !isSubmitting &&
+    !checkingConflict &&
     missingRequiredFields.length === 0 &&
     unreviewedAiSections.length === 0;
 
+  const submittedReport = exam.latestSubmittedReport ?? null;
+  const canDownloadSubmittedPdf = Boolean(submittedReport);
+
   useEffect(() => {
     if (!open) {
-      setConfirmApproveOpen(false);
+      setConfirmSubmitOpen(false);
+      setCheckingConflict(false);
     }
   }, [open]);
 
   if (!open) return null;
 
   const handleDownloadPdf = () => {
+    if (!submittedReport) {
+      onNotify(
+        'No submitted report yet',
+        'Submit the report to the database before downloading an official PDF.',
+        'warning'
+      );
+      return;
+    }
+
     try {
-      const filename = downloadReportPdf(exam, settings, template, draftFields);
+      const pdfFields: ReportFields = {
+        findings: submittedReport.content.findings,
+        impression: submittedReport.content.impression,
+        comparison: submittedReport.content.comparison || 'None Available',
+        technique: submittedReport.content.technique,
+        clinicalIndication:
+          submittedReport.content.clinicalIndication || exam.clinicalIndication,
+      };
+      const filename = downloadReportPdf(exam, settings, template, pdfFields);
       onNotify('PDF downloaded', filename, 'success');
     } catch {
       onNotify(
@@ -115,6 +153,35 @@ export const ReportPreviewModal: React.FC<ReportPreviewModalProps> = ({
       );
     }
   };
+
+  const handleRequestSubmitClick = async () => {
+    if (!canSubmit) return;
+    if (onCheckConflictBeforeSubmit) {
+      setCheckingConflict(true);
+      try {
+        const warning = await onCheckConflictBeforeSubmit();
+        setDialogConflictWarning(warning);
+      } catch {
+        setDialogConflictWarning(newerVersionWarning);
+      } finally {
+        setCheckingConflict(false);
+      }
+    } else {
+      setDialogConflictWarning(newerVersionWarning);
+    }
+    setConfirmSubmitOpen(true);
+  };
+
+  const handleConfirmSubmit = async () => {
+    if (!onSubmitReport || isSubmitting) return;
+    const ok = await onSubmitReport();
+    if (ok) {
+      setConfirmSubmitOpen(false);
+      onClose();
+    }
+  };
+
+  const nextVersionNumber = (submittedReport?.version ?? 0) + 1;
 
   return (
     <div
@@ -128,59 +195,66 @@ export const ReportPreviewModal: React.FC<ReportPreviewModalProps> = ({
         <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[#DCE2EA] bg-white px-5 py-3.5 shrink-0">
           <div className="flex items-center gap-2.5 min-w-0">
             <FileText className="w-5 h-5 text-[#0F766E] shrink-0" aria-hidden="true" />
-            <h2
-              id="report-preview-title"
-              className="text-base font-semibold text-[#17212D] truncate"
-            >
-              Report Preview
-            </h2>
+            <div className="min-w-0">
+              <h2
+                id="report-preview-title"
+                className="text-base font-semibold text-[#17212D] truncate"
+              >
+                Report Preview
+              </h2>
+              {submittedReport && (
+                <p className="text-[11px] text-[#64748B] truncate">
+                  Latest submitted: v{submittedReport.version} by{' '}
+                  {submittedReport.submitterName} ·{' '}
+                  {formatClinicalDateTime(submittedReport.submittedAt)}
+                </p>
+              )}
+            </div>
           </div>
 
           <div className="flex flex-wrap items-center gap-2.5 shrink-0">
-            {!isDone ? (
+            {!readOnlyPreview && onSubmitReport && (
               <button
                 type="button"
-                onClick={() => setConfirmApproveOpen(true)}
-                disabled={!canApprove}
+                onClick={() => void handleRequestSubmitClick()}
+                disabled={!canSubmit}
                 title={
-                  canApprove
-                    ? 'Approve and finalize report'
-                    : 'Complete all required sections and review AI content to approve'
+                  canSubmit
+                    ? 'Submit report to database'
+                    : 'Complete all required sections and review AI content to submit'
                 }
                 className={`inline-flex items-center gap-1.5 rounded-lg px-4 py-2 text-xs font-semibold transition-colors whitespace-nowrap ${
-                  canApprove
+                  canSubmit
                     ? 'bg-[#0F766E] text-white hover:bg-[#115E59]'
                     : 'bg-[#E2E8F0] text-[#64748B] cursor-not-allowed'
                 }`}
               >
-                <ShieldCheck className="w-3.5 h-3.5" aria-hidden="true" />
-                <span>Approve and Finalize</span>
-              </button>
-            ) : (
-              <button
-                type="button"
-                onClick={() => {
-                  onCreateNewVersion();
-                  onClose();
-                }}
-                className="inline-flex items-center gap-1.5 rounded-lg border border-[#DCE2EA] bg-white px-3.5 py-2 text-xs font-medium text-[#17212D] hover:bg-[#F4F6F9] transition-colors whitespace-nowrap"
-              >
-                <FilePlus2 className="w-3.5 h-3.5" aria-hidden="true" />
-                <span>Create Addendum</span>
+                {checkingConflict || isSubmitting ? (
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" aria-hidden="true" />
+                ) : (
+                  <Send className="w-3.5 h-3.5" aria-hidden="true" />
+                )}
+                <span>
+                  {isSubmitting
+                    ? 'Submitting...'
+                    : submittedReport
+                    ? `Submit report (v${nextVersionNumber})`
+                    : 'Submit report'}
+                </span>
               </button>
             )}
 
             <button
               type="button"
               onClick={handleDownloadPdf}
-              disabled={!isDone}
+              disabled={!canDownloadSubmittedPdf}
               title={
-                isDone
+                canDownloadSubmittedPdf
                   ? `Download ${getPdfFilename(exam)}`
-                  : 'Approve and finalize report to enable official PDF export'
+                  : 'Submit report to enable official PDF export'
               }
               className={`inline-flex items-center gap-1.5 rounded-lg px-3.5 py-2 text-xs font-medium transition-colors whitespace-nowrap ${
-                isDone
+                canDownloadSubmittedPdf
                   ? 'bg-[#17212D] text-white hover:bg-[#1F2D3D]'
                   : 'border border-[#DCE2EA] bg-[#F8FAFC] text-[#94A3B8] cursor-not-allowed'
               }`}
@@ -192,7 +266,8 @@ export const ReportPreviewModal: React.FC<ReportPreviewModalProps> = ({
             <button
               type="button"
               onClick={onClose}
-              className="rounded-lg p-2 text-[#64748B] hover:bg-[#F4F6F9] hover:text-[#17212D]"
+              disabled={isSubmitting}
+              className="rounded-lg p-2 text-[#64748B] hover:bg-[#F4F6F9] hover:text-[#17212D] disabled:opacity-40"
               aria-label="Close report preview"
             >
               <X className="w-4 h-4" />
@@ -200,42 +275,54 @@ export const ReportPreviewModal: React.FC<ReportPreviewModalProps> = ({
           </div>
         </div>
 
-        {/* Inline Approval Readiness Notices */}
-        {!isDone && (missingRequiredFields.length > 0 || unreviewedAiSections.length > 0) && (
-          <div className="border-b border-[#DCE2EA] bg-white px-5 py-2.5 flex flex-wrap items-center justify-between gap-3 shrink-0">
-            {missingRequiredFields.length > 0 && (
-              <div className="flex items-center gap-2 text-xs text-[#B91C1C]">
-                <AlertCircle className="w-4 h-4 shrink-0" aria-hidden="true" />
-                <span>
-                  Missing required sections:{' '}
-                  <strong>{missingRequiredFields.join(', ')}</strong>
-                </span>
-              </div>
-            )}
+        {/* Inline Approval Readiness & Conflict Notices */}
+        {!readOnlyPreview &&
+          (missingRequiredFields.length > 0 ||
+            unreviewedAiSections.length > 0 ||
+            newerVersionWarning) && (
+            <div className="border-b border-[#DCE2EA] bg-white px-5 py-2.5 flex flex-wrap items-center justify-between gap-3 shrink-0">
+              {newerVersionWarning && (
+                <div className="flex items-center gap-2 text-xs text-[#B45309] w-full">
+                  <AlertTriangle className="w-4 h-4 shrink-0" aria-hidden="true" />
+                  <span>{newerVersionWarning}</span>
+                </div>
+              )}
 
-            {unreviewedAiSections.length > 0 && (
-              <div className="flex items-center gap-3 text-xs text-[#2563EB]">
-                <span>
-                  Unreviewed AI sections:{' '}
-                  <strong>{unreviewedAiSections.join(', ')}</strong>
-                </span>
-                <button
-                  type="button"
-                  onClick={onMarkAllReviewed}
-                  className="rounded border border-[#2563EB] bg-[#EFF6FF] px-2.5 py-1 text-[11px] font-semibold text-[#2563EB] hover:bg-[#DBEAFE] transition-colors whitespace-nowrap"
-                >
-                  Confirm sections reviewed
-                </button>
-              </div>
-            )}
-          </div>
-        )}
+              {missingRequiredFields.length > 0 && (
+                <div className="flex items-center gap-2 text-xs text-[#B91C1C]">
+                  <AlertCircle className="w-4 h-4 shrink-0" aria-hidden="true" />
+                  <span>
+                    Missing required sections:{' '}
+                    <strong>{missingRequiredFields.join(', ')}</strong>
+                  </span>
+                </div>
+              )}
+
+              {unreviewedAiSections.length > 0 && (
+                <div className="flex items-center gap-3 text-xs text-[#2563EB]">
+                  <span>
+                    Unreviewed AI sections:{' '}
+                    <strong>{unreviewedAiSections.join(', ')}</strong>
+                  </span>
+                  {onMarkAllReviewed && (
+                    <button
+                      type="button"
+                      onClick={onMarkAllReviewed}
+                      className="rounded border border-[#2563EB] bg-[#EFF6FF] px-2.5 py-1 text-[11px] font-semibold text-[#2563EB] hover:bg-[#DBEAFE] transition-colors whitespace-nowrap"
+                    >
+                      Confirm sections reviewed
+                    </button>
+                  )}
+                </div>
+              )}
+            </div>
+          )}
 
         {/* Clean Single-Column Report Preview Canvas */}
         <div className="flex-1 overflow-y-auto clinical-scroll p-6 flex justify-center">
           <div className="w-full max-w-[794px] bg-white border border-[#DCE2EA] shadow-sm rounded-sm p-10 space-y-6 self-start">
             {/* Report Header: OCTRAY Logo & Wordmark Only */}
-            <div className="flex items-center border-b-2 border-[#17212D] pb-4">
+            <div className="flex items-center justify-between border-b-2 border-[#17212D] pb-4">
               <div className="flex items-center gap-2.5">
                 <div className="flex h-7 w-7 items-center justify-center rounded bg-[#17212D] text-white font-bold text-xs">
                   O
@@ -244,6 +331,11 @@ export const ReportPreviewModal: React.FC<ReportPreviewModalProps> = ({
                   OCTRAY
                 </span>
               </div>
+              {submittedReport && (
+                <span className="font-mono text-xs text-[#64748B] tabular-nums">
+                  Version v{submittedReport.version}
+                </span>
+              )}
             </div>
 
             {/* Patient & Study Metadata Grid */}
@@ -285,15 +377,11 @@ export const ReportPreviewModal: React.FC<ReportPreviewModalProps> = ({
                 </span>
               </div>
               <div className="flex justify-between gap-2">
-                <span className="font-semibold text-[#64748B]">Referring MD</span>
-                <span className="text-[#17212D]">
-                  {structuredReport.referringPhysician}
-                </span>
-              </div>
-              <div className="flex justify-between gap-2">
                 <span className="font-semibold text-[#64748B]">Radiologist</span>
                 <span className="text-[#17212D]">
-                  {structuredReport.assignedRadiologist}
+                  {submittedReport
+                    ? submittedReport.submitterName
+                    : settings.radiologistName}
                 </span>
               </div>
             </div>
@@ -318,33 +406,45 @@ export const ReportPreviewModal: React.FC<ReportPreviewModalProps> = ({
         </div>
       </div>
 
-      {/* Explicit Finalization Confirmation Dialog */}
+      {/* Explicit Submit Confirmation Dialog */}
       <ConfirmDialog
-        open={confirmApproveOpen}
-        title="Approve and finalize clinical report?"
-        description="Once finalized, the report will be marked Done, reporting time will be locked, and official A4 PDF export will be enabled."
-        tone="success"
+        open={confirmSubmitOpen}
+        title={
+          dialogConflictWarning
+            ? 'Newer report version exists — submit anyway?'
+            : submittedReport
+            ? `Submit report version v${nextVersionNumber}?`
+            : 'Submit clinical report?'
+        }
+        description={
+          dialogConflictWarning
+            ? `${dialogConflictWarning} Submitting now will save your edits as version v${nextVersionNumber} and clear your local device draft.`
+            : 'Once submitted, this report will be saved to the database, the study phase will be set to Done, and your local draft will be cleared.'
+        }
+        tone={dialogConflictWarning ? 'warning' : 'success'}
         details={[
           { label: 'Patient', value: `${exam.patientName} (${exam.patientId})` },
           { label: 'Examination', value: exam.examinationType },
-          { label: 'Approving Radiologist', value: settings.radiologistName },
+          { label: 'New Version', value: `v${nextVersionNumber}` },
+          { label: 'Submitting Radiologist', value: settings.radiologistName },
         ]}
         actions={[
           {
             label: 'Cancel',
             variant: 'secondary',
-            onClick: () => setConfirmApproveOpen(false),
-          },
-          {
-            label: 'Confirm Approval & Finalize',
-            variant: 'primary',
             onClick: () => {
-              setConfirmApproveOpen(false);
-              onApproveAndFinalize();
+              if (!isSubmitting) setConfirmSubmitOpen(false);
             },
           },
+          {
+            label: isSubmitting ? 'Submitting...' : 'Confirm & Submit Report',
+            variant: 'primary',
+            onClick: () => void handleConfirmSubmit(),
+          },
         ]}
-        onClose={() => setConfirmApproveOpen(false)}
+        onClose={() => {
+          if (!isSubmitting) setConfirmSubmitOpen(false);
+        }}
       />
     </div>
   );

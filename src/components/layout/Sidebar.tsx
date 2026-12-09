@@ -20,7 +20,7 @@ interface SidebarProps {
   onNavigate: (screen: PrimaryScreen) => void;
   activeExam: ExaminationRecord | null;
   requestedCount: number;
-  onRequestResetDemo: () => void;
+  onRequestResetPreferences: () => void;
 }
 
 export const Sidebar: React.FC<SidebarProps> = ({
@@ -30,7 +30,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
   onNavigate,
   activeExam,
   requestedCount,
-  onRequestResetDemo,
+  onRequestResetPreferences,
 }) => {
   const navItems: Array<{
     id: PrimaryScreen;
@@ -180,16 +180,16 @@ export const Sidebar: React.FC<SidebarProps> = ({
         )}
       </nav>
 
-      {/* Bottom Demo Utilities */}
+      {/* Bottom Utilities */}
       <div className="border-t border-[#243242] p-2.5">
         <button
           type="button"
-          onClick={onRequestResetDemo}
-          title={collapsed ? 'Reset Demo Data' : undefined}
+          onClick={onRequestResetPreferences}
+          title={collapsed ? 'Reset Preferences' : undefined}
           className="w-full flex items-center gap-2.5 rounded-lg px-3 py-2 text-xs font-medium text-[#94A3B8] hover:bg-[#243242] hover:text-white transition-colors whitespace-nowrap"
         >
           <RotateCcw className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
-          {!collapsed && <span>Reset Demo Data</span>}
+          {!collapsed && <span>Reset Preferences</span>}
         </button>
       </div>
     </aside>

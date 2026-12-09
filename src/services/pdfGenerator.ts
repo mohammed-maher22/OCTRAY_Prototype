@@ -18,7 +18,6 @@ export interface StructuredReportData {
   modality: string;
   examDateFormatted: string;
   examDateCompact: string;
-  referringPhysician: string;
   assignedRadiologist: string;
   sections: Array<{
     key: ReportSectionKey;
@@ -120,7 +119,6 @@ export function buildStructuredReportData(
     modality: exam.modality,
     examDateFormatted: formatClinicalDateTime(exam.examDateTime),
     examDateCompact: formatCompactYmd(exam.examDateTime),
-    referringPhysician: exam.referringPhysician,
     assignedRadiologist: exam.assignedRadiologist,
     sections,
   };
@@ -283,7 +281,6 @@ function createReportPdfDocument(report: StructuredReportData): jsPDF {
   drawMetaPair(colLeftX, row1Y, 'Patient Name:', report.patientName);
   drawMetaPair(colLeftX, row2Y, 'Patient ID:', report.patientId);
   drawMetaPair(colLeftX, row3Y, 'DOB / Age / Sex:', `${report.dob}  (${report.ageSex})`);
-  drawMetaPair(colLeftX, row4Y, 'Referring MD:', report.referringPhysician);
 
   drawMetaPair(colRightX, row1Y, 'Examination:', report.examinationType);
   drawMetaPair(colRightX, row2Y, 'Accession No.:', report.accessionNumber);

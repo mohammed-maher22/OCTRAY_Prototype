@@ -1,46 +1,53 @@
-import React, { useMemo, useState } from 'react';
+import React, { useMemo, useRef, useState } from 'react';
 import {
+  AlertCircle,
   ArrowUpDown,
+  CheckCircle2,
   FileUp,
+  Loader2,
   Plus,
+  RefreshCw,
   Search,
   Trash2,
   X,
 } from 'lucide-react';
 import {
   ExaminationRecord,
-  ExaminationType,
-  ModalityType,
   OctraySettings,
   PriorityLevel,
   StudyPhase,
-  StudySeries,
 } from '../../types/octray';
-import { SERIES_BY_EXAM_TYPE } from '../../data/seedData';
 import {
-  deleteUploadedVolume,
-  parseUploadedImagingFiles,
-  ParsedUploadedStudy,
-} from '../../services/imagingUploadParser';
+  createExaminationWithUpload,
+  UploadProgressInfo,
+} from '../../services/examinations';
+import {
+  formatFileSize,
+  MAX_STUDY_UPLOAD_BYTES,
+  PreparedStudyVolume,
+  prepareStudyVolumesFromFiles,
+} from '../../services/studyUploadConverter';
 import { formatClinicalDateTime } from '../../services/pdfGenerator';
 import { PriorityIndicator, StudyPhaseIndicator } from '../common/StatusBadge';
 import { ConfirmDialog } from '../common/ConfirmDialog';
 
 interface WorklistScreenProps {
   examinations: ExaminationRecord[];
+  loading: boolean;
+  error: string | null;
   settings: OctraySettings;
+  onRetryLoad: () => void;
   onOpenExam: (examId: string) => void;
-  onCreateDemoExam: (exam: ExaminationRecord) => void;
-  onDeleteDemoExam: (examId: string) => void;
+  onExaminationCreated: () => Promise<void>;
+  onDeleteExamination: (examId: string) => Promise<void>;
+  onNotify: (
+    title: string,
+    description?: string,
+    tone?: 'success' | 'info' | 'warning' | 'error'
+  ) => void;
 }
 
-const EXAM_MODALITY_MAP: Record<ExaminationType, ModalityType> = {
-  'Chest Radiograph (PA & Lateral)': 'XR',
-  'CT Head without Contrast': 'CT',
-  'MRI Knee (Right)': 'MRI',
-  'CT Abdomen & Pelvis with Contrast': 'CT',
-  'MRI Lumbar Spine': 'MRI',
-};
+const FIXED_EXAMINATION_TYPE = 'CT Abdomen Pelvis' as const;
 
 const PRIORITY_RANK: Record<PriorityLevel, number> = {
   STAT: 3,
@@ -50,10 +57,14 @@ const PRIORITY_RANK: Record<PriorityLevel, number> = {
 
 export const WorklistScreen: React.FC<WorklistScreenProps> = ({
   examinations,
+  loading,
+  error,
   settings,
+  onRetryLoad,
   onOpenExam,
-  onCreateDemoExam,
-  onDeleteDemoExam,
+  onExaminationCreated,
+  onDeleteExamination,
+  onNotify,
 }) => {
   const [searchQuery, setSearchQuery] = useState('');
   const [examTypeFilter, setExamTypeFilter] = useState<string>('ALL');
@@ -64,24 +75,37 @@ export const WorklistScreen: React.FC<WorklistScreenProps> = ({
 
   const [createModalOpen, setCreateModalOpen] = useState(false);
   const [deleteTarget, setDeleteTarget] = useState<ExaminationRecord | null>(null);
+  const [isDeleting, setIsDeleting] = useState(false);
+  const [deleteError, setDeleteError] = useState<string | null>(null);
 
-  // Add Demo Exam form state
+  // New Examination form state
   const [newPatientName, setNewPatientName] = useState('');
-  const [newPatientId, setNewPatientId] = useState('');
   const [newDob, setNewDob] = useState('1975-05-14');
   const [newSex, setNewSex] = useState<'M' | 'F' | 'Other'>('F');
-  const [newExamType, setNewExamType] = useState<ExaminationType>(
-    'Chest Radiograph (PA & Lateral)'
-  );
-  const [newReferring, setNewReferring] = useState('Dr. Marcus Vance');
   const [newPriority, setNewPriority] = useState<PriorityLevel>('Urgent');
   const [newIndication, setNewIndication] = useState('');
   const [formError, setFormError] = useState('');
-  const [uploadedStudy, setUploadedStudy] = useState<ParsedUploadedStudy | null>(null);
+
+  // Study file conversion & volume selection state
+  const [preparedVolumes, setPreparedVolumes] = useState<PreparedStudyVolume[]>([]);
+  const [selectedVolumeId, setSelectedVolumeId] = useState<string>('');
   const [isParsingUpload, setIsParsingUpload] = useState(false);
+  const [parsingStatus, setParsingStatus] = useState('');
   const [uploadError, setUploadError] = useState('');
 
-  // Calculated summary indicators from live examination data
+  // Upload & creation progress state (blocks double submission)
+  const [isSubmitting, setIsSubmitting] = useState(false);
+  const [uploadProgress, setUploadProgress] = useState<UploadProgressInfo | null>(
+    null
+  );
+  const submitLockRef = useRef(false);
+
+  const selectedVolume = useMemo(
+    () => preparedVolumes.find((v) => v.id === selectedVolumeId) ?? null,
+    [preparedVolumes, selectedVolumeId]
+  );
+
+  // Calculated summary indicators from fetched database examinations
   const summaryCounts = useMemo(() => {
     let requested = 0;
     let inProgress = 0;
@@ -139,7 +163,9 @@ export const WorklistScreen: React.FC<WorklistScreenProps> = ({
           if (diff !== 0) return diff * dir;
         }
         return (
-          (new Date(a.examDateTime).getTime() - new Date(b.examDateTime).getTime()) * dir
+          (new Date(a.examDateTime).getTime() -
+            new Date(b.examDateTime).getTime()) *
+          dir
         );
       });
   }, [
@@ -162,171 +188,155 @@ export const WorklistScreen: React.FC<WorklistScreenProps> = ({
   };
 
   const handleOpenCreateModal = () => {
-    if (uploadedStudy) {
-      deleteUploadedVolume(uploadedStudy.volumeId);
-    }
-    const randNum = Math.floor(100000 + Math.random() * 899999);
     setNewPatientName('');
-    setNewPatientId(`MRN-${randNum}`);
     setNewDob('1975-05-14');
     setNewSex('F');
-    setNewExamType('Chest Radiograph (PA & Lateral)');
-    setNewReferring('Dr. Marcus Vance');
     setNewPriority('Urgent');
     setNewIndication('');
     setFormError('');
-    setUploadedStudy(null);
+    setPreparedVolumes([]);
+    setSelectedVolumeId('');
     setUploadError('');
+    setParsingStatus('');
     setIsParsingUpload(false);
+    setIsSubmitting(false);
+    setUploadProgress(null);
+    submitLockRef.current = false;
     setCreateModalOpen(true);
   };
 
   const handleCloseCreateModal = () => {
-    if (uploadedStudy) {
-      deleteUploadedVolume(uploadedStudy.volumeId);
-      setUploadedStudy(null);
-    }
+    if (isSubmitting) return;
+    setPreparedVolumes([]);
+    setSelectedVolumeId('');
     setCreateModalOpen(false);
   };
 
   const handleImagingFilesSelected = async (fileList: FileList | null) => {
-    if (!fileList || fileList.length === 0) return;
+    if (!fileList || fileList.length === 0 || isSubmitting) return;
     setIsParsingUpload(true);
     setUploadError('');
+    setFormError('');
+    setParsingStatus('Inspecting selected files...');
     try {
-      const parsed = await parseUploadedImagingFiles(fileList);
-      if (uploadedStudy) {
-        deleteUploadedVolume(uploadedStudy.volumeId);
-      }
-      setUploadedStudy(parsed);
-
-      if (parsed.detectedModality === 'CT') {
-        setNewExamType('CT Abdomen & Pelvis with Contrast');
-      } else if (parsed.detectedModality === 'MRI') {
-        setNewExamType('MRI Lumbar Spine');
-      } else if (parsed.detectedModality === 'XR') {
-        setNewExamType('Chest Radiograph (PA & Lateral)');
-      } else if (parsed.format === 'NIFTI') {
-        setNewExamType('CT Abdomen & Pelvis with Contrast');
-      }
-
-      if (!newPatientName.trim() && parsed.detectedPatientName) {
-        setNewPatientName(parsed.detectedPatientName);
-      }
-      if (parsed.detectedPatientId) {
-        setNewPatientId(parsed.detectedPatientId);
+      const candidates = await prepareStudyVolumesFromFiles(fileList, (msg) => {
+        setParsingStatus(msg);
+      });
+      setPreparedVolumes(candidates);
+      if (candidates.length === 1) {
+        setSelectedVolumeId(candidates[0].id);
+      } else {
+        // Pre-select the first candidate under 50 MB if multiple volumes exist, letting user choose
+        const firstValid =
+          candidates.find((c) => c.sizeBytes <= MAX_STUDY_UPLOAD_BYTES) ??
+          candidates[0];
+        setSelectedVolumeId(firstValid?.id ?? '');
       }
     } catch (err) {
+      setPreparedVolumes([]);
+      setSelectedVolumeId('');
       setUploadError(
         err instanceof Error
           ? err.message
-          : 'Unable to parse the selected DICOM or NIfTI file(s).'
+          : 'Unable to prepare the selected DICOM or NIfTI file(s).'
       );
     } finally {
       setIsParsingUpload(false);
+      setParsingStatus('');
     }
   };
 
   const handleClearUploadedStudy = () => {
-    if (uploadedStudy) {
-      deleteUploadedVolume(uploadedStudy.volumeId);
-      setUploadedStudy(null);
-    }
+    if (isSubmitting) return;
+    setPreparedVolumes([]);
+    setSelectedVolumeId('');
     setUploadError('');
   };
 
-  const handleCreateSubmit = (e: React.FormEvent) => {
+  const handleCreateSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!newPatientName.trim() || !newPatientId.trim() || !newIndication.trim()) {
-      setFormError('Please enter fictional patient name, MRN, and clinical indication.');
+    if (submitLockRef.current || isSubmitting || isParsingUpload) return;
+
+    setFormError('');
+
+    if (!selectedVolume) {
+      setFormError('Please upload and select a DICOM or NIfTI imaging volume.');
       return;
     }
 
-    const birthYear = Number(newDob.split('-')[0]) || 1975;
-    const computedAge = Math.max(1, new Date().getFullYear() - birthYear);
-    const nowIso = new Date().toISOString();
-    const acc = `ACC-2026-${Math.floor(10000 + Math.random() * 89999)}`;
-    const modality = uploadedStudy?.detectedModality ?? EXAM_MODALITY_MAP[newExamType];
+    if (selectedVolume.sizeBytes > MAX_STUDY_UPLOAD_BYTES) {
+      setFormError(
+        `Selected volume "${selectedVolume.originalName}" (${formatFileSize(
+          selectedVolume.sizeBytes
+        )}) exceeds the 50 MB upload limit.`
+      );
+      return;
+    }
 
-    const fallbackSeries = SERIES_BY_EXAM_TYPE[newExamType];
-    const studySeries: StudySeries[] = uploadedStudy
-      ? [
-          {
-            id: `ser-upload-${Date.now()}`,
-            name: uploadedStudy.seriesName,
-            description: uploadedStudy.seriesDescription,
-            sliceCount: uploadedStudy.sliceCount,
-            phantomType: fallbackSeries[0]?.phantomType ?? 'ct-abdomen',
-            defaultWW: 256,
-            defaultWL: 128,
-            uploadedVolumeId: uploadedStudy.volumeId,
-            sourceFormat: uploadedStudy.format,
-            sourceFileName: uploadedStudy.fileName,
-            dimensionsLabel: uploadedStudy.dimensionsLabel,
-          },
-        ]
-      : fallbackSeries;
+    if (!newPatientName.trim() || !newDob || !newIndication.trim()) {
+      setFormError(
+        'Please enter patient name, date of birth, and clinical indication.'
+      );
+      return;
+    }
 
-    const newRecord: ExaminationRecord = {
-      id: `exam-${Date.now()}`,
-      patientName: newPatientName.trim(),
-      patientId: newPatientId.trim().toUpperCase(),
-      dob: newDob,
-      age: computedAge,
-      sex: newSex,
-      accessionNumber: acc,
-      examinationType: newExamType,
-      modality,
-      examDateTime: nowIso,
-      referringPhysician: newReferring.trim() || 'Dr. Samuel Okafor',
-      assignedRadiologist: settings.radiologistName,
-      clinicalIndication: newIndication.trim(),
-      studyDescription: uploadedStudy
-        ? `${uploadedStudy.format} Upload · ${uploadedStudy.seriesName}`
-        : `${modality} ${newExamType}`,
-      institutionName: settings.institutionName,
-      phase: 'Requested',
-      priority: newPriority,
-      isDemoCreated: true,
-      series: studySeries,
-      templateId: settings.defaultTemplateId,
-      currentFields: {
-        findings: '',
-        impression: '',
-        comparison: 'None Available',
-        technique: uploadedStudy
-          ? `Uploaded ${uploadedStudy.format} imaging dataset (${uploadedStudy.dimensionsLabel}).`
-          : '',
-        clinicalIndication: newIndication.trim(),
-      },
-      fieldOrigin: {
-        comparison: 'manual',
-        clinicalIndication: 'manual',
-      },
-      lastSavedAt: nowIso,
-      versions: [
+    submitLockRef.current = true;
+    setIsSubmitting(true);
+    setUploadProgress({ stage: 'creating', percentage: 0 });
+
+    try {
+      const created = await createExaminationWithUpload(
         {
-          versionNumber: 1,
-          createdAt: nowIso,
-          createdBy: 'Demo Worklist Intake',
-          phase: 'Requested',
-          fields: {
-            findings: '',
-            impression: '',
-            comparison: 'None Available',
-            technique: uploadedStudy
-              ? `Uploaded ${uploadedStudy.format} imaging dataset (${uploadedStudy.dimensionsLabel}).`
-              : '',
-            clinicalIndication: newIndication.trim(),
-          },
+          fullName: newPatientName.trim(),
+          dob: newDob,
+          sex: newSex,
+          priority: newPriority,
+          clinicalIndication: newIndication.trim(),
+          uploadBlob: selectedVolume.gzipBlob,
+          originalName: selectedVolume.originalName,
         },
-      ],
-      activeVersionNumber: 1,
-    };
+        (progress) => {
+          setUploadProgress(progress);
+        }
+      );
 
-    onCreateDemoExam(newRecord);
-    setUploadedStudy(null);
-    setCreateModalOpen(false);
+      await onExaminationCreated();
+      onNotify(
+        'Examination created',
+        `${newPatientName.trim()} (${created.mrn}) · ${created.accession_number}`,
+        'success'
+      );
+      setPreparedVolumes([]);
+      setSelectedVolumeId('');
+      setCreateModalOpen(false);
+    } catch (err) {
+      const msg =
+        err instanceof Error
+          ? err.message
+          : 'Unable to create examination and upload study.';
+      setFormError(msg);
+      onNotify('Examination creation failed', msg, 'error');
+    } finally {
+      submitLockRef.current = false;
+      setIsSubmitting(false);
+      setUploadProgress(null);
+    }
+  };
+
+  const handleConfirmDelete = async () => {
+    if (!deleteTarget || isDeleting) return;
+    setIsDeleting(true);
+    setDeleteError(null);
+    try {
+      await onDeleteExamination(deleteTarget.id);
+      setDeleteTarget(null);
+    } catch (err) {
+      const msg =
+        err instanceof Error ? err.message : 'Unable to delete examination.';
+      setDeleteError(msg);
+    } finally {
+      setIsDeleting(false);
+    }
   };
 
   const resetFilters = () => {
@@ -336,14 +346,34 @@ export const WorklistScreen: React.FC<WorklistScreenProps> = ({
     setRadiologistFilter('ALL');
   };
 
+  const hasActiveFilters = Boolean(
+    searchQuery ||
+      examTypeFilter !== 'ALL' ||
+      phaseFilter !== 'ALL' ||
+      radiologistFilter !== 'ALL'
+  );
+
+  const stageLabel =
+    uploadProgress?.stage === 'creating'
+      ? 'Creating examination record...'
+      : uploadProgress?.stage === 'uploading'
+      ? `Uploading study.nii.gz (${uploadProgress.percentage}%)...`
+      : uploadProgress?.stage === 'registering'
+      ? 'Registering study metadata...'
+      : uploadProgress?.stage === 'finalizing'
+      ? 'Finalizing examination...'
+      : '';
+
   return (
     <div className="p-6 space-y-6 max-w-[1440px] mx-auto">
       {/* Header Row */}
       <div className="flex flex-wrap items-center justify-between gap-4">
         <div>
-          <h1 className="text-2xl font-bold tracking-tight text-[#17212D]">Worklist</h1>
+          <h1 className="text-2xl font-bold tracking-tight text-[#17212D]">
+            Worklist
+          </h1>
           <p className="mt-1 text-sm text-[#64748B]">
-            Manage and review radiology examinations · Fictional demo dataset
+            Manage and review radiology examinations for your institution
           </p>
         </div>
 
@@ -353,7 +383,7 @@ export const WorklistScreen: React.FC<WorklistScreenProps> = ({
           className="inline-flex items-center gap-2 rounded-lg bg-[#0F766E] px-4 py-2.5 text-sm font-medium text-white hover:bg-[#115E59] transition-colors whitespace-nowrap shrink-0"
         >
           <Plus className="w-4 h-4" aria-hidden="true" />
-          <span>Add demo examination</span>
+          <span>New examination</span>
         </button>
       </div>
 
@@ -379,7 +409,9 @@ export const WorklistScreen: React.FC<WorklistScreenProps> = ({
         <button
           type="button"
           onClick={() =>
-            setPhaseFilter((prev) => (prev === 'In Progress' ? 'ALL' : 'In Progress'))
+            setPhaseFilter((prev) =>
+              prev === 'In Progress' ? 'ALL' : 'In Progress'
+            )
           }
           className={`text-left rounded-lg border bg-white px-4 py-3.5 transition-colors ${
             phaseFilter === 'In Progress'
@@ -395,7 +427,9 @@ export const WorklistScreen: React.FC<WorklistScreenProps> = ({
 
         <button
           type="button"
-          onClick={() => setPhaseFilter((prev) => (prev === 'Done' ? 'ALL' : 'Done'))}
+          onClick={() =>
+            setPhaseFilter((prev) => (prev === 'Done' ? 'ALL' : 'Done'))
+          }
           className={`text-left rounded-lg border bg-white px-4 py-3.5 transition-colors ${
             phaseFilter === 'Done'
               ? 'border-[#0F766E] ring-1 ring-[#0F766E]/20'
@@ -467,10 +501,7 @@ export const WorklistScreen: React.FC<WorklistScreenProps> = ({
           ))}
         </select>
 
-        {(searchQuery ||
-          examTypeFilter !== 'ALL' ||
-          phaseFilter !== 'ALL' ||
-          radiologistFilter !== 'ALL') && (
+        {hasActiveFilters && (
           <button
             type="button"
             onClick={resetFilters}
@@ -481,9 +512,61 @@ export const WorklistScreen: React.FC<WorklistScreenProps> = ({
         )}
       </div>
 
+      {/* Error State Banner */}
+      {error && (
+        <div
+          role="alert"
+          className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-[#FECACA] bg-[#FEF2F2] px-4 py-3 text-xs text-[#B91C1C]"
+        >
+          <div className="flex items-center gap-2">
+            <AlertCircle className="w-4 h-4 shrink-0" aria-hidden="true" />
+            <span>{error}</span>
+          </div>
+          <button
+            type="button"
+            onClick={onRetryLoad}
+            className="inline-flex items-center gap-1.5 rounded-md border border-[#FECACA] bg-white px-3 py-1.5 text-xs font-semibold text-[#B91C1C] hover:bg-[#FEE2E2]"
+          >
+            <RefreshCw className="w-3.5 h-3.5" aria-hidden="true" />
+            <span>Retry</span>
+          </button>
+        </div>
+      )}
+
       {/* Examination Table (Patient ID before Patient Name, Study Phase) */}
       <div className="rounded-lg border border-[#DCE2EA] bg-white overflow-hidden">
-        {filteredExams.length === 0 ? (
+        {loading && examinations.length === 0 ? (
+          <div className="px-6 py-16 text-center space-y-2.5">
+            <Loader2
+              className="w-6 h-6 animate-spin text-[#0F766E] mx-auto"
+              aria-hidden="true"
+            />
+            <p className="text-sm font-semibold text-[#17212D]">
+              Loading examinations...
+            </p>
+            <p className="text-xs text-[#64748B]">
+              Fetching ready studies for your institution.
+            </p>
+          </div>
+        ) : examinations.length === 0 ? (
+          <div className="px-6 py-16 text-center space-y-3">
+            <p className="text-sm font-semibold text-[#17212D]">
+              No examinations on the worklist yet
+            </p>
+            <p className="text-xs text-[#64748B] max-w-md mx-auto">
+              Create a new examination and upload a DICOM series or NIfTI (.nii /
+              .nii.gz) volume to begin reporting.
+            </p>
+            <button
+              type="button"
+              onClick={handleOpenCreateModal}
+              className="inline-flex items-center gap-2 rounded-lg bg-[#0F766E] px-4 py-2 text-xs font-semibold text-white hover:bg-[#115E59] transition-colors"
+            >
+              <Plus className="w-3.5 h-3.5" aria-hidden="true" />
+              <span>New examination</span>
+            </button>
+          </div>
+        ) : filteredExams.length === 0 ? (
           <div className="px-6 py-14 text-center">
             <p className="text-sm font-semibold text-[#17212D]">
               No examinations match the current filters
@@ -518,8 +601,7 @@ export const WorklistScreen: React.FC<WorklistScreenProps> = ({
                       <ArrowUpDown className="w-3.5 h-3.5" aria-hidden="true" />
                     </button>
                   </th>
-                  <th className="px-4 py-3 whitespace-nowrap">Referring physician</th>
-                  <th className="px-4 py-3 whitespace-nowrap">Assigned radiologist</th>
+                  <th className="px-4 py-3 whitespace-nowrap">Radiologist</th>
                   <th className="px-4 py-3 whitespace-nowrap">Study phase</th>
                   <th className="px-4 py-3 whitespace-nowrap">
                     <button
@@ -531,7 +613,9 @@ export const WorklistScreen: React.FC<WorklistScreenProps> = ({
                       <ArrowUpDown className="w-3.5 h-3.5" aria-hidden="true" />
                     </button>
                   </th>
-                  <th className="px-4 py-3 text-right whitespace-nowrap">Action</th>
+                  <th className="px-4 py-3 text-right whitespace-nowrap">
+                    Action
+                  </th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-[#DCE2EA] text-[13px]">
@@ -548,10 +632,14 @@ export const WorklistScreen: React.FC<WorklistScreenProps> = ({
                       >
                         {exam.patientId}
                       </td>
-                      <td className={`px-4 ${rowPad} font-semibold text-[#17212D] whitespace-nowrap`}>
+                      <td
+                        className={`px-4 ${rowPad} font-semibold text-[#17212D] whitespace-nowrap`}
+                      >
                         {exam.patientName}
                       </td>
-                      <td className={`px-4 ${rowPad} text-[#17212D] max-w-[230px] truncate`}>
+                      <td
+                        className={`px-4 ${rowPad} text-[#17212D] max-w-[230px] truncate`}
+                      >
                         {exam.examinationType}
                       </td>
                       <td
@@ -564,10 +652,9 @@ export const WorklistScreen: React.FC<WorklistScreenProps> = ({
                       >
                         {formatClinicalDateTime(exam.examDateTime)}
                       </td>
-                      <td className={`px-4 ${rowPad} text-[#64748B] whitespace-nowrap`}>
-                        {exam.referringPhysician}
-                      </td>
-                      <td className={`px-4 ${rowPad} text-[#64748B] whitespace-nowrap`}>
+                      <td
+                        className={`px-4 ${rowPad} text-[#64748B] whitespace-nowrap`}
+                      >
                         {exam.assignedRadiologist}
                       </td>
                       <td className={`px-4 ${rowPad} whitespace-nowrap`}>
@@ -588,17 +675,18 @@ export const WorklistScreen: React.FC<WorklistScreenProps> = ({
                           >
                             {exam.phase === 'Done' ? 'View' : 'Report'}
                           </button>
-                          {exam.isDemoCreated && (
-                            <button
-                              type="button"
-                              onClick={() => setDeleteTarget(exam)}
-                              className="rounded-md p-1.5 text-[#64748B] hover:bg-[#FEE2E2] hover:text-[#B91C1C] transition-colors"
-                              aria-label={`Delete demo examination for ${exam.patientName}`}
-                              title="Delete demo examination"
-                            >
-                              <Trash2 className="w-3.5 h-3.5" />
-                            </button>
-                          )}
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setDeleteError(null);
+                              setDeleteTarget(exam);
+                            }}
+                            className="rounded-md p-1.5 text-[#64748B] hover:bg-[#FEE2E2] hover:text-[#B91C1C] transition-colors"
+                            aria-label={`Delete examination for ${exam.patientName}`}
+                            title="Delete examination"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
                         </div>
                       </td>
                     </tr>
@@ -610,28 +698,33 @@ export const WorklistScreen: React.FC<WorklistScreenProps> = ({
         )}
       </div>
 
-      {/* Add Demo Examination Modal */}
+      {/* New Examination Modal */}
       {createModalOpen && (
         <div
           className="fixed inset-0 z-50 flex items-center justify-center bg-[#0F1722]/60 p-4"
           role="dialog"
           aria-modal="true"
-          aria-labelledby="add-demo-exam-title"
+          aria-labelledby="new-exam-title"
         >
           <div className="w-full max-w-lg max-h-[90vh] flex flex-col rounded-lg border border-[#DCE2EA] bg-white shadow-xl overflow-hidden">
             <div className="flex items-center justify-between border-b border-[#DCE2EA] px-5 py-4 shrink-0">
               <div>
-                <h2 id="add-demo-exam-title" className="text-base font-semibold text-[#17212D]">
-                  Add Demo Examination
+                <h2
+                  id="new-exam-title"
+                  className="text-base font-semibold text-[#17212D]"
+                >
+                  New Examination
                 </h2>
                 <p className="text-xs text-[#64748B]">
-                  Create a fictional study or upload a DICOM / NIfTI imaging dataset.
+                  Upload a .nii / .nii.gz volume or a DICOM series (max 50 MB
+                  compressed) and enter patient details.
                 </p>
               </div>
               <button
                 type="button"
                 onClick={handleCloseCreateModal}
-                className="rounded p-1.5 text-[#64748B] hover:bg-[#F4F6F9] hover:text-[#17212D]"
+                disabled={isSubmitting}
+                className="rounded p-1.5 text-[#64748B] hover:bg-[#F4F6F9] hover:text-[#17212D] disabled:opacity-40"
                 aria-label="Close modal"
               >
                 <X className="w-4 h-4" />
@@ -639,47 +732,64 @@ export const WorklistScreen: React.FC<WorklistScreenProps> = ({
             </div>
 
             <form
-              onSubmit={handleCreateSubmit}
+              onSubmit={(e) => void handleCreateSubmit(e)}
               className="p-5 space-y-4 overflow-y-auto clinical-scroll"
             >
               {formError && (
-                <div className="rounded-lg border border-[#FECACA] bg-[#FEF2F2] px-3.5 py-2 text-xs text-[#B91C1C]">
-                  {formError}
+                <div
+                  role="alert"
+                  className="flex items-start gap-2 rounded-lg border border-[#FECACA] bg-[#FEF2F2] px-3.5 py-2.5 text-xs text-[#B91C1C]"
+                >
+                  <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" aria-hidden="true" />
+                  <span>{formError}</span>
                 </div>
               )}
 
-              {/* DICOM / NIfTI Upload Zone */}
-              <div className="space-y-1.5">
+              {/* Study Upload Zone */}
+              <div className="space-y-2">
                 <label className="block text-xs font-medium text-[#17212D]">
-                  Upload DICOM or NIfTI Study (Optional)
+                  Study Upload (.nii, .nii.gz, or DICOM series){' '}
+                  <span className="text-[#B91C1C]">*</span>
                 </label>
 
-                {!uploadedStudy ? (
+                {preparedVolumes.length === 0 ? (
                   <label
                     onDragOver={(e) => e.preventDefault()}
                     onDrop={(e) => {
                       e.preventDefault();
                       void handleImagingFilesSelected(e.dataTransfer.files);
                     }}
-                    className="flex flex-col items-center justify-center gap-1.5 rounded-lg border border-dashed border-[#CBD5E1] bg-[#F8FAFC] px-4 py-4 text-center cursor-pointer hover:border-[#0F766E] hover:bg-[#F0FDFA]/50 transition-colors"
+                    className={`flex flex-col items-center justify-center gap-1.5 rounded-lg border border-dashed border-[#CBD5E1] bg-[#F8FAFC] px-4 py-4 text-center transition-colors ${
+                      isSubmitting || isParsingUpload
+                        ? 'opacity-60 cursor-wait'
+                        : 'cursor-pointer hover:border-[#0F766E] hover:bg-[#F0FDFA]/50'
+                    }`}
                   >
-                    <FileUp
-                      className="w-5 h-5 text-[#0F766E]"
-                      aria-hidden="true"
-                    />
+                    {isParsingUpload ? (
+                      <Loader2
+                        className="w-5 h-5 text-[#0F766E] animate-spin"
+                        aria-hidden="true"
+                      />
+                    ) : (
+                      <FileUp
+                        className="w-5 h-5 text-[#0F766E]"
+                        aria-hidden="true"
+                      />
+                    )}
                     <span className="text-xs font-medium text-[#17212D]">
                       {isParsingUpload
-                        ? 'Parsing imaging study...'
-                        : 'Click to browse or drop .dcm, .dicom, .nii, or .nii.gz'}
+                        ? parsingStatus || 'Preparing imaging study...'
+                        : 'Click to browse or drop a .nii/.nii.gz file or DICOM series'}
                     </span>
                     <span className="text-[11px] text-[#64748B]">
-                      Supports single or multi-slice DICOM series and 3D NIfTI volumes
+                      DICOM series are converted to .nii.gz in your browser · Max
+                      50 MB
                     </span>
                     <input
                       type="file"
                       accept=".dcm,.dicom,.nii,.nii.gz,.gz"
                       multiple
-                      disabled={isParsingUpload}
+                      disabled={isParsingUpload || isSubmitting}
                       onChange={(e) => {
                         void handleImagingFilesSelected(e.target.files);
                         e.target.value = '';
@@ -687,24 +797,85 @@ export const WorklistScreen: React.FC<WorklistScreenProps> = ({
                       className="sr-only"
                     />
                   </label>
-                ) : (
+                ) : preparedVolumes.length === 1 ? (
                   <div className="flex items-center justify-between gap-3 rounded-lg border border-[#BBF7D0] bg-[#F0FDF4] px-3.5 py-2.5 text-xs">
-                    <div className="min-w-0">
-                      <p className="font-semibold text-[#15803D] truncate">
-                        {uploadedStudy.format} Ready · {uploadedStudy.fileName}
-                      </p>
-                      <p className="text-[11px] text-[#166534] font-mono tabular-nums">
-                        {uploadedStudy.dimensionsLabel} · {uploadedStudy.sliceCount}{' '}
-                        {uploadedStudy.sliceCount === 1 ? 'slice' : 'slices'}
-                      </p>
+                    <div className="flex items-center gap-2 min-w-0">
+                      <CheckCircle2
+                        className="w-4 h-4 text-[#15803D] shrink-0"
+                        aria-hidden="true"
+                      />
+                      <div className="min-w-0">
+                        <p className="font-semibold text-[#15803D] truncate">
+                          {preparedVolumes[0].originalName}
+                        </p>
+                        <p className="text-[11px] text-[#166534] font-mono tabular-nums">
+                          {preparedVolumes[0].sourceFormat} → .nii.gz ·{' '}
+                          {formatFileSize(preparedVolumes[0].sizeBytes)}
+                        </p>
+                      </div>
                     </div>
                     <button
                       type="button"
+                      disabled={isSubmitting}
                       onClick={handleClearUploadedStudy}
-                      className="rounded border border-[#BBF7D0] bg-white px-2.5 py-1 text-[11px] font-medium text-[#17212D] hover:bg-[#F8FAFC] shrink-0"
+                      className="rounded border border-[#BBF7D0] bg-white px-2.5 py-1 text-[11px] font-medium text-[#17212D] hover:bg-[#F8FAFC] disabled:opacity-50 shrink-0"
                     >
                       Remove
                     </button>
+                  </div>
+                ) : (
+                  <div className="rounded-lg border border-[#DCE2EA] bg-[#F8FAFC] p-3 space-y-2.5">
+                    <div className="flex items-center justify-between gap-2">
+                      <p className="text-xs font-semibold text-[#17212D]">
+                        Multiple volumes converted ({preparedVolumes.length}) —
+                        select one:
+                      </p>
+                      <button
+                        type="button"
+                        disabled={isSubmitting}
+                        onClick={handleClearUploadedStudy}
+                        className="rounded border border-[#DCE2EA] bg-white px-2 py-0.5 text-[11px] font-medium text-[#17212D] hover:bg-[#F4F6F9] disabled:opacity-50"
+                      >
+                        Change files
+                      </button>
+                    </div>
+                    <div className="space-y-1.5 max-h-36 overflow-y-auto clinical-scroll">
+                      {preparedVolumes.map((vol) => {
+                        const tooLarge = vol.sizeBytes > MAX_STUDY_UPLOAD_BYTES;
+                        const isSelected = selectedVolumeId === vol.id;
+                        return (
+                          <label
+                            key={vol.id}
+                            className={`flex items-center justify-between gap-2 rounded-md border px-3 py-2 text-xs transition-colors ${
+                              tooLarge
+                                ? 'border-[#FECACA] bg-[#FEF2F2] text-[#B91C1C] opacity-80 cursor-not-allowed'
+                                : isSelected
+                                ? 'border-[#0F766E] bg-[#F0FDFA] text-[#17212D] cursor-pointer'
+                                : 'border-[#DCE2EA] bg-white text-[#17212D] hover:border-[#94A3B8] cursor-pointer'
+                            }`}
+                          >
+                            <span className="flex items-center gap-2 min-w-0">
+                              <input
+                                type="radio"
+                                name="selected-dicom-volume"
+                                value={vol.id}
+                                checked={isSelected}
+                                disabled={tooLarge || isSubmitting}
+                                onChange={() => setSelectedVolumeId(vol.id)}
+                                className="accent-[#0F766E]"
+                              />
+                              <span className="font-medium truncate">
+                                {vol.originalName}
+                              </span>
+                            </span>
+                            <span className="font-mono text-[11px] tabular-nums shrink-0">
+                              {formatFileSize(vol.sizeBytes)}
+                              {tooLarge ? ' (>50 MB)' : ''}
+                            </span>
+                          </label>
+                        );
+                      })}
+                    </div>
                   </div>
                 )}
 
@@ -715,32 +886,19 @@ export const WorklistScreen: React.FC<WorklistScreenProps> = ({
                 )}
               </div>
 
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                <div>
-                  <label className="block text-xs font-medium text-[#17212D] mb-1">
-                    Fictional patient name
-                  </label>
-                  <input
-                    type="text"
-                    value={newPatientName}
-                    onChange={(e) => setNewPatientName(e.target.value)}
-                    placeholder="e.g. Eleanor Vance"
-                    className="w-full rounded-lg border border-[#DCE2EA] px-3 py-2 text-sm text-[#17212D] focus:border-[#0F766E] focus:outline-none"
-                    required
-                  />
-                </div>
-                <div>
-                  <label className="block text-xs font-medium text-[#17212D] mb-1">
-                    Fictional patient ID (MRN)
-                  </label>
-                  <input
-                    type="text"
-                    value={newPatientId}
-                    onChange={(e) => setNewPatientId(e.target.value)}
-                    className="w-full rounded-lg border border-[#DCE2EA] px-3 py-2 text-sm font-mono text-[#17212D] focus:border-[#0F766E] focus:outline-none"
-                    required
-                  />
-                </div>
+              <div>
+                <label className="block text-xs font-medium text-[#17212D] mb-1">
+                  Patient full name
+                </label>
+                <input
+                  type="text"
+                  value={newPatientName}
+                  onChange={(e) => setNewPatientName(e.target.value)}
+                  disabled={isSubmitting}
+                  placeholder="e.g. Eleanor Vance"
+                  className="w-full rounded-lg border border-[#DCE2EA] px-3 py-2 text-sm text-[#17212D] focus:border-[#0F766E] focus:outline-none disabled:bg-[#F8FAFC]"
+                  required
+                />
               </div>
 
               <div className="grid grid-cols-2 gap-4">
@@ -752,7 +910,9 @@ export const WorklistScreen: React.FC<WorklistScreenProps> = ({
                     type="date"
                     value={newDob}
                     onChange={(e) => setNewDob(e.target.value)}
-                    className="w-full rounded-lg border border-[#DCE2EA] px-3 py-2 text-sm text-[#17212D] focus:border-[#0F766E] focus:outline-none"
+                    disabled={isSubmitting}
+                    className="w-full rounded-lg border border-[#DCE2EA] px-3 py-2 text-sm text-[#17212D] focus:border-[#0F766E] focus:outline-none disabled:bg-[#F8FAFC]"
+                    required
                   />
                 </div>
                 <div>
@@ -761,8 +921,11 @@ export const WorklistScreen: React.FC<WorklistScreenProps> = ({
                   </label>
                   <select
                     value={newSex}
-                    onChange={(e) => setNewSex(e.target.value as 'M' | 'F' | 'Other')}
-                    className="w-full rounded-lg border border-[#DCE2EA] px-3 py-2 text-sm text-[#17212D] focus:border-[#0F766E] focus:outline-none"
+                    onChange={(e) =>
+                      setNewSex(e.target.value as 'M' | 'F' | 'Other')
+                    }
+                    disabled={isSubmitting}
+                    className="w-full rounded-lg border border-[#DCE2EA] px-3 py-2 text-sm text-[#17212D] focus:border-[#0F766E] focus:outline-none disabled:bg-[#F8FAFC]"
                   >
                     <option value="F">Female (F)</option>
                     <option value="M">Male (M)</option>
@@ -771,33 +934,16 @@ export const WorklistScreen: React.FC<WorklistScreenProps> = ({
                 </div>
               </div>
 
-              <div>
-                <label className="block text-xs font-medium text-[#17212D] mb-1">
-                  Examination type
-                </label>
-                <select
-                  value={newExamType}
-                  onChange={(e) => setNewExamType(e.target.value as ExaminationType)}
-                  className="w-full rounded-lg border border-[#DCE2EA] px-3 py-2 text-sm text-[#17212D] focus:border-[#0F766E] focus:outline-none"
-                >
-                  {(Object.keys(EXAM_MODALITY_MAP) as ExaminationType[]).map((type) => (
-                    <option key={type} value={type}>
-                      {type} ({EXAM_MODALITY_MAP[type]})
-                    </option>
-                  ))}
-                </select>
-              </div>
-
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                 <div>
                   <label className="block text-xs font-medium text-[#17212D] mb-1">
-                    Referring physician
+                    Examination type
                   </label>
                   <input
                     type="text"
-                    value={newReferring}
-                    onChange={(e) => setNewReferring(e.target.value)}
-                    className="w-full rounded-lg border border-[#DCE2EA] px-3 py-2 text-sm text-[#17212D] focus:border-[#0F766E] focus:outline-none"
+                    value={FIXED_EXAMINATION_TYPE}
+                    readOnly
+                    className="w-full rounded-lg border border-[#DCE2EA] bg-[#F8FAFC] px-3 py-2 text-sm text-[#475569] focus:outline-none cursor-default"
                   />
                 </div>
                 <div>
@@ -806,8 +952,11 @@ export const WorklistScreen: React.FC<WorklistScreenProps> = ({
                   </label>
                   <select
                     value={newPriority}
-                    onChange={(e) => setNewPriority(e.target.value as PriorityLevel)}
-                    className="w-full rounded-lg border border-[#DCE2EA] px-3 py-2 text-sm text-[#17212D] focus:border-[#0F766E] focus:outline-none"
+                    onChange={(e) =>
+                      setNewPriority(e.target.value as PriorityLevel)
+                    }
+                    disabled={isSubmitting}
+                    className="w-full rounded-lg border border-[#DCE2EA] px-3 py-2 text-sm text-[#17212D] focus:border-[#0F766E] focus:outline-none disabled:bg-[#F8FAFC]"
                   >
                     <option value="STAT">STAT</option>
                     <option value="Urgent">Urgent</option>
@@ -824,26 +973,57 @@ export const WorklistScreen: React.FC<WorklistScreenProps> = ({
                   rows={2}
                   value={newIndication}
                   onChange={(e) => setNewIndication(e.target.value)}
+                  disabled={isSubmitting}
                   placeholder="Reason for imaging study..."
-                  className="w-full rounded-lg border border-[#DCE2EA] px-3 py-2 text-sm text-[#17212D] focus:border-[#0F766E] focus:outline-none"
+                  className="w-full rounded-lg border border-[#DCE2EA] px-3 py-2 text-sm text-[#17212D] focus:border-[#0F766E] focus:outline-none disabled:bg-[#F8FAFC]"
                   required
                 />
               </div>
+
+              {/* Resumable Upload Progress */}
+              {isSubmitting && uploadProgress && (
+                <div className="rounded-lg border border-[#BFDBFE] bg-[#EFF6FF] p-3 space-y-2">
+                  <div className="flex items-center justify-between text-xs font-medium text-[#1E40AF]">
+                    <span className="inline-flex items-center gap-1.5">
+                      <Loader2
+                        className="w-3.5 h-3.5 animate-spin"
+                        aria-hidden="true"
+                      />
+                      <span>{stageLabel}</span>
+                    </span>
+                    <span className="font-mono tabular-nums">
+                      {uploadProgress.percentage}%
+                    </span>
+                  </div>
+                  <div className="h-2 w-full rounded-full bg-[#DBEAFE] overflow-hidden">
+                    <div
+                      className="h-full bg-[#2563EB] transition-all duration-150"
+                      style={{ width: `${uploadProgress.percentage}%` }}
+                    />
+                  </div>
+                </div>
+              )}
 
               <div className="flex items-center justify-end gap-2.5 pt-2 border-t border-[#DCE2EA]">
                 <button
                   type="button"
                   onClick={handleCloseCreateModal}
-                  className="rounded-lg border border-[#DCE2EA] bg-white px-4 py-2 text-xs font-medium text-[#17212D] hover:bg-[#F4F6F9]"
+                  disabled={isSubmitting}
+                  className="rounded-lg border border-[#DCE2EA] bg-white px-4 py-2 text-xs font-medium text-[#17212D] hover:bg-[#F4F6F9] disabled:opacity-50"
                 >
                   Cancel
                 </button>
                 <button
                   type="submit"
-                  disabled={isParsingUpload}
-                  className="rounded-lg bg-[#0F766E] px-4 py-2 text-xs font-medium text-white hover:bg-[#115E59] disabled:opacity-50"
+                  disabled={
+                    isParsingUpload ||
+                    isSubmitting ||
+                    !selectedVolume ||
+                    selectedVolume.sizeBytes > MAX_STUDY_UPLOAD_BYTES
+                  }
+                  className="rounded-lg bg-[#0F766E] px-4 py-2 text-xs font-medium text-white hover:bg-[#115E59] disabled:opacity-50 disabled:cursor-not-allowed"
                 >
-                  Create demo study
+                  {isSubmitting ? 'Uploading...' : 'Create examination'}
                 </button>
               </div>
             </form>
@@ -851,11 +1031,15 @@ export const WorklistScreen: React.FC<WorklistScreenProps> = ({
         </div>
       )}
 
-      {/* Delete Demo Exam Confirmation */}
+      {/* Delete Examination Confirmation */}
       <ConfirmDialog
         open={Boolean(deleteTarget)}
-        title="Delete demo examination?"
-        description="This removes the fictional examination and any unsaved draft report from local demo storage."
+        title="Delete examination?"
+        description={
+          deleteError
+            ? deleteError
+            : 'This removes the study file from storage, deletes the examination and its reports from the database, and clears any local draft.'
+        }
         tone="danger"
         details={
           deleteTarget
@@ -863,6 +1047,10 @@ export const WorklistScreen: React.FC<WorklistScreenProps> = ({
                 {
                   label: 'Patient',
                   value: `${deleteTarget.patientName} (${deleteTarget.patientId})`,
+                },
+                {
+                  label: 'Accession',
+                  value: deleteTarget.accessionNumber,
                 },
                 { label: 'Examination', value: deleteTarget.examinationType },
               ]
@@ -872,20 +1060,25 @@ export const WorklistScreen: React.FC<WorklistScreenProps> = ({
           {
             label: 'Cancel',
             variant: 'secondary',
-            onClick: () => setDeleteTarget(null),
-          },
-          {
-            label: 'Delete study',
-            variant: 'danger',
             onClick: () => {
-              if (deleteTarget) {
-                onDeleteDemoExam(deleteTarget.id);
+              if (!isDeleting) {
+                setDeleteError(null);
+                setDeleteTarget(null);
               }
-              setDeleteTarget(null);
             },
           },
+          {
+            label: isDeleting ? 'Deleting...' : 'Delete examination',
+            variant: 'danger',
+            onClick: () => void handleConfirmDelete(),
+          },
         ]}
-        onClose={() => setDeleteTarget(null)}
+        onClose={() => {
+          if (!isDeleting) {
+            setDeleteError(null);
+            setDeleteTarget(null);
+          }
+        }}
       />
     </div>
   );

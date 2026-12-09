@@ -1,22 +1,26 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { Bell, Check, Search, Settings, User } from 'lucide-react';
+import { Bell, Check, LogOut, Search, Settings, User } from 'lucide-react';
 import {
   AppNotification,
   ExaminationRecord,
   OctraySettings,
   PrimaryScreen,
 } from '../../types/octray';
+import { Organization, UserProfile } from '../../lib/supabase';
 import { formatClinicalDateTime } from '../../services/pdfGenerator';
 
 interface TopHeaderProps {
   activeScreen: PrimaryScreen;
   activeExam: ExaminationRecord | null;
   settings: OctraySettings;
+  profile: UserProfile;
+  organization: Organization;
   notifications: AppNotification[];
   examinations: ExaminationRecord[];
   onNavigate: (screen: PrimaryScreen) => void;
   onOpenExam: (examId: string) => void;
   onMarkAllRead: () => void;
+  onSignOut: () => void;
 }
 
 const SCREEN_LABELS: Record<PrimaryScreen, string> = {
@@ -31,12 +35,14 @@ const SCREEN_LABELS: Record<PrimaryScreen, string> = {
 export const TopHeader: React.FC<TopHeaderProps> = ({
   activeScreen,
   activeExam,
-  settings,
+  profile,
+  organization,
   notifications,
   examinations,
   onNavigate,
   onOpenExam,
   onMarkAllRead,
+  onSignOut,
 }) => {
   const [notifOpen, setNotifOpen] = useState(false);
   const [commandOpen, setCommandOpen] = useState(false);
@@ -222,19 +228,30 @@ export const TopHeader: React.FC<TopHeaderProps> = ({
           <button
             type="button"
             onClick={() => onNavigate('settings')}
-            className="flex items-center gap-2.5 rounded-lg border border-[#DCE2EA] bg-[#F8FAFC] px-2.5 py-1.5 hover:bg-[#F4F6F9] transition-colors"
+            className="flex items-center gap-2.5 rounded-lg border border-[#DCE2EA] bg-[#F8FAFC] px-2.5 py-1.5 hover:bg-[#F4F6F9] transition-colors max-w-[240px]"
           >
-            <div className="flex h-6 w-6 items-center justify-center rounded bg-[#17212D] text-white">
+            <div className="flex h-6 w-6 shrink-0 items-center justify-center rounded bg-[#17212D] text-white">
               <User className="w-3.5 h-3.5" aria-hidden="true" />
             </div>
-            <div className="hidden md:block text-left leading-tight">
-              <p className="text-xs font-semibold text-[#17212D] whitespace-nowrap">
-                {settings.radiologistName}
+            <div className="hidden md:block text-left leading-tight min-w-0">
+              <p className="text-xs font-semibold text-[#17212D] truncate">
+                {profile.full_name}
               </p>
-              <p className="text-[11px] text-[#64748B] whitespace-nowrap">
-                {settings.workstationId}
+              <p className="text-[11px] text-[#64748B] truncate">
+                {organization.name}
               </p>
             </div>
+          </button>
+
+          {/* Sign out */}
+          <button
+            type="button"
+            onClick={onSignOut}
+            className="inline-flex items-center gap-1.5 rounded-lg border border-[#DCE2EA] bg-white px-2.5 py-1.5 text-xs font-medium text-[#64748B] hover:bg-[#FEF2F2] hover:border-[#FECACA] hover:text-[#B91C1C] transition-colors whitespace-nowrap"
+            title="Sign out"
+          >
+            <LogOut className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+            <span className="hidden sm:inline">Sign out</span>
           </button>
         </div>
       </header>

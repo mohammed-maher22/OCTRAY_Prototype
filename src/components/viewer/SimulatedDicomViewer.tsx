@@ -4,55 +4,27 @@ import {
   ChevronRight,
   Contrast,
   Hand,
-  Layers,
   Maximize2,
   Minimize2,
   Pause,
   Play,
   RotateCcw,
-  Ruler,
   SlidersHorizontal,
   ZoomIn,
   ZoomOut,
 } from 'lucide-react';
 import {
   ExaminationRecord,
-  OverlayGeometry,
   PhantomType,
-  SegmentationStructureResult,
-  StudySegmentationState,
   StudySeries,
 } from '../../types/octray';
-import { createInitialSegmentationState } from '../../services/segmentationEngine';
 import { getUploadedSliceRgba } from '../../services/imagingUploadParser';
-import { SegmentationAnalysisPanel } from './SegmentationAnalysisPanel';
 
 interface SimulatedDicomViewerProps {
   exam: ExaminationRecord;
-  segmentationOpen: boolean;
-  onToggleSegmentationPanel: (open?: boolean) => void;
-  onUpdateSegmentation: (next: StudySegmentationState) => void;
-  onTransferSegmentationToReport: (
-    htmlBlock: string,
-    includedCount: number,
-    nextSegmentation: StudySegmentationState
-  ) => void;
-  isReportLocked: boolean;
-  onNotify: (
-    title: string,
-    description?: string,
-    tone?: 'success' | 'info' | 'warning' | 'error'
-  ) => void;
 }
 
-type ViewerTool = 'pan' | 'wl' | 'measure';
-
-interface MeasureLine {
-  x1: number;
-  y1: number;
-  x2: number;
-  y2: number;
-}
+type ViewerTool = 'pan' | 'wl';
 
 function renderPhantomBuffer(
   phantom: PhantomType,
@@ -448,20 +420,9 @@ function renderPhantomBuffer(
 
 export const SimulatedDicomViewer: React.FC<SimulatedDicomViewerProps> = ({
   exam,
-  segmentationOpen,
-  onToggleSegmentationPanel,
-  onUpdateSegmentation,
-  onTransferSegmentationToReport,
-  isReportLocked,
-  onNotify,
 }) => {
   const containerRef = useRef<HTMLDivElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
-
-  const segmentation = useMemo(
-    () => createInitialSegmentationState(exam),
-    [exam]
-  );
 
   const [selectedSeriesId, setSelectedSeriesId] = useState<string>(
     exam.series[0]?.id ?? ''
@@ -482,10 +443,7 @@ export const SimulatedDicomViewer: React.FC<SimulatedDicomViewerProps> = ({
   const [tool, setTool] = useState<ViewerTool>('pan');
   const [cinePlaying, setCinePlaying] = useState<boolean>(false);
   const [isFullscreen, setIsFullscreen] = useState<boolean>(false);
-  const [measureLines, setMeasureLines] = useState<MeasureLine[]>([]);
-  const [pendingPoint, setPendingPoint] = useState<{ x: number; y: number } | null>(null);
   const [showWlControls, setShowWlControls] = useState<boolean>(false);
-  const didDragRef = useRef<boolean>(false);
 
   const dragRef = useRef<{
     active: boolean;
@@ -516,8 +474,6 @@ export const SimulatedDicomViewer: React.FC<SimulatedDicomViewerProps> = ({
     setPan({ x: 0, y: 0 });
     setInverted(false);
     setCinePlaying(false);
-    setMeasureLines([]);
-    setPendingPoint(null);
   }, [exam.id, exam.series]);
 
   // Update when series changes
@@ -590,8 +546,6 @@ export const SimulatedDicomViewer: React.FC<SimulatedDicomViewerProps> = ({
     setWw(activeSeries?.defaultWW ?? 220);
     setWl(activeSeries?.defaultWL ?? 120);
     setInverted(false);
-    setMeasureLines([]);
-    setPendingPoint(null);
   }, [activeSeries]);
 
   const toggleFullscreen = () => {
@@ -619,23 +573,6 @@ export const SimulatedDicomViewer: React.FC<SimulatedDicomViewerProps> = ({
   }, []);
 
   const handleMouseDown = (e: React.MouseEvent<HTMLDivElement>) => {
-    didDragRef.current = false;
-    if (tool === 'measure') {
-      const rect = e.currentTarget.getBoundingClientRect();
-      const x = ((e.clientX - rect.left) / rect.width) * 100;
-      const y = ((e.clientY - rect.top) / rect.height) * 100;
-      if (!pendingPoint) {
-        setPendingPoint({ x, y });
-      } else {
-        setMeasureLines((prev) => [
-          ...prev,
-          { x1: pendingPoint.x, y1: pendingPoint.y, x2: x, y2: y },
-        ]);
-        setPendingPoint(null);
-      }
-      return;
-    }
-
     dragRef.current = {
       active: true,
       startX: e.clientX,
@@ -651,9 +588,6 @@ export const SimulatedDicomViewer: React.FC<SimulatedDicomViewerProps> = ({
     if (!dragRef.current.active) return;
     const dx = e.clientX - dragRef.current.startX;
     const dy = e.clientY - dragRef.current.startY;
-    if (Math.hypot(dx, dy) > 4) {
-      didDragRef.current = true;
-    }
 
     if (tool === 'pan') {
       setPan({
@@ -669,47 +603,6 @@ export const SimulatedDicomViewer: React.FC<SimulatedDicomViewerProps> = ({
   const handleMouseUp = () => {
     dragRef.current.active = false;
   };
-
-  const handleSelectStructure = useCallback(
-    (structureId: string | null) => {
-      onUpdateSegmentation({
-        ...segmentation,
-        selectedStructureId: structureId,
-      });
-
-      if (structureId && activeSeries && activeSeries.sliceCount > 1) {
-        const target = segmentation.results.find((r) => r.id === structureId);
-        if (target?.sliceRange) {
-          const [minSlice, maxSlice] = target.sliceRange;
-          const clampedMin = Math.max(0, Math.min(activeSeries.sliceCount - 1, minSlice));
-          const clampedMax = Math.max(0, Math.min(activeSeries.sliceCount - 1, maxSlice));
-          if (sliceIndex < clampedMin || sliceIndex > clampedMax) {
-            setSliceIndex(Math.floor((clampedMin + clampedMax) / 2));
-          }
-        }
-      }
-    },
-    [segmentation, onUpdateSegmentation, activeSeries, sliceIndex]
-  );
-
-  const visibleOverlays = useMemo(() => {
-    if (!segmentation.overlayVisible || segmentation.results.length === 0) {
-      return [];
-    }
-    return segmentation.results.filter((item) => {
-      if (!item.supported || !item.visibleOnOverlay || !item.geometry) {
-        return false;
-      }
-      if (item.reviewStatus === 'rejected') return false;
-      if (item.sliceRange && activeSeries && activeSeries.sliceCount > 1) {
-        const [minSlice, maxSlice] = item.sliceRange;
-        if (sliceIndex < minSlice || sliceIndex > maxSlice) {
-          return false;
-        }
-      }
-      return true;
-    });
-  }, [segmentation, activeSeries, sliceIndex]);
 
   const handleWheel = (e: React.WheelEvent<HTMLDivElement>) => {
     if (!activeSeries) return;
@@ -775,19 +668,6 @@ export const SimulatedDicomViewer: React.FC<SimulatedDicomViewerProps> = ({
             <Contrast className="w-3.5 h-3.5" aria-hidden="true" />
             <span>W/L</span>
           </button>
-          <button
-            type="button"
-            onClick={() => setTool('measure')}
-            className={`inline-flex items-center gap-1.5 rounded px-2.5 py-1.5 text-xs font-medium transition-colors whitespace-nowrap ${
-              tool === 'measure'
-                ? 'bg-[#0F766E] text-white'
-                : 'text-[#CBD5E1] hover:bg-[#1E293B]'
-            }`}
-            title="Simulated distance ruler (click two points)"
-          >
-            <Ruler className="w-3.5 h-3.5" aria-hidden="true" />
-            <span>Measure</span>
-          </button>
 
           <div className="h-4 w-px bg-[#243242] mx-1" aria-hidden="true" />
 
@@ -839,22 +719,6 @@ export const SimulatedDicomViewer: React.FC<SimulatedDicomViewerProps> = ({
           >
             <SlidersHorizontal className="w-3 h-3" aria-hidden="true" />
             <span>Presets</span>
-          </button>
-
-          <div className="h-4 w-px bg-[#243242] mx-1" aria-hidden="true" />
-
-          <button
-            type="button"
-            onClick={() => onToggleSegmentationPanel()}
-            className={`inline-flex items-center gap-1.5 rounded px-2.5 py-1.5 text-xs font-medium transition-colors whitespace-nowrap ${
-              segmentationOpen
-                ? 'bg-[#0F766E] text-white'
-                : 'text-[#CBD5E1] hover:bg-[#1E293B]'
-            }`}
-            title="AI-Powered Segmentation & Quantitative Analysis (TotalSegmentator-style Demo)"
-          >
-            <Layers className="w-3.5 h-3.5" aria-hidden="true" />
-            <span>Segmentation & Analysis</span>
           </button>
         </div>
 
@@ -943,17 +807,13 @@ export const SimulatedDicomViewer: React.FC<SimulatedDicomViewerProps> = ({
         </div>
       )}
 
-      {/* Main Viewer + Collapsible Segmentation & Analysis Side Panel */}
-      <div className="flex flex-1 min-h-0 flex-col lg:flex-row overflow-hidden">
+      {/* Main Viewer */}
+      <div className="flex flex-1 min-h-0 flex-col overflow-hidden">
         <div className="flex flex-1 min-w-0 min-h-0 flex-col overflow-hidden">
           {/* Main Dark DICOM Viewport */}
           <div
             className={`relative flex-1 min-h-[300px] flex items-center justify-center overflow-hidden select-none bg-black ${
-              tool === 'pan'
-                ? 'cursor-grab active:cursor-grabbing'
-                : tool === 'wl'
-                ? 'cursor-ns-resize'
-                : 'cursor-crosshair'
+              tool === 'pan' ? 'cursor-grab active:cursor-grabbing' : 'cursor-ns-resize'
             }`}
             onMouseDown={handleMouseDown}
             onMouseMove={handleMouseMove}
@@ -999,7 +859,7 @@ export const SimulatedDicomViewer: React.FC<SimulatedDicomViewerProps> = ({
               L
             </span>
 
-            {/* Rendered Phantom Canvas + Synchronized SVG Anatomical Overlays */}
+            {/* Rendered Phantom / Uploaded Slice Canvas */}
             <div
               className="relative aspect-square w-[min(340px,86%)] sm:w-[min(384px,88%)] transition-transform duration-75"
               style={{
@@ -1012,82 +872,7 @@ export const SimulatedDicomViewer: React.FC<SimulatedDicomViewerProps> = ({
                 height={384}
                 className="w-full h-full object-contain block"
               />
-
-              {visibleOverlays.length > 0 && (
-                <svg
-                  className="absolute inset-0 w-full h-full"
-                  viewBox="0 0 384 384"
-                  aria-label="Segmentation overlays"
-                >
-                  {visibleOverlays.map((item) => {
-                    const isSelected = segmentation.selectedStructureId === item.id;
-                    const fillOpacity = isSelected
-                      ? Math.min(0.85, segmentation.overlayOpacity + 0.22)
-                      : segmentation.overlayOpacity;
-                    const strokeOpacity = isSelected ? 1 : 0.85;
-                    const strokeWidth = isSelected ? 2.5 : 1.4;
-
-                    return (
-                      <SegmentationOverlayShape
-                        key={item.id}
-                        item={item}
-                        isSelected={isSelected}
-                        fillOpacity={fillOpacity}
-                        strokeOpacity={strokeOpacity}
-                        strokeWidth={strokeWidth}
-                        onSelect={() => {
-                          if (didDragRef.current || tool === 'measure') return;
-                          handleSelectStructure(isSelected ? null : item.id);
-                        }}
-                      />
-                    );
-                  })}
-                </svg>
-              )}
             </div>
-
-            {/* Simulated Ruler Overlay */}
-            {(measureLines.length > 0 || pendingPoint) && (
-              <svg
-                className="pointer-events-none absolute inset-0 w-full h-full z-10"
-                viewBox="0 0 100 100"
-                preserveAspectRatio="none"
-              >
-                {measureLines.map((line, idx) => {
-                  const distMm = Math.round(
-                    Math.hypot(line.x2 - line.x1, line.y2 - line.y1) * 2.4
-                  );
-                  const mx = (line.x1 + line.x2) / 2;
-                  const my = (line.y1 + line.y2) / 2;
-                  return (
-                    <g key={idx}>
-                      <line
-                        x1={line.x1}
-                        y1={line.y1}
-                        x2={line.x2}
-                        y2={line.y2}
-                        stroke="#5EEAD4"
-                        strokeWidth="0.45"
-                      />
-                      <circle cx={line.x1} cy={line.y1} r="0.7" fill="#5EEAD4" />
-                      <circle cx={line.x2} cy={line.y2} r="0.7" fill="#5EEAD4" />
-                      <text
-                        x={mx + 1}
-                        y={my - 1}
-                        fill="#5EEAD4"
-                        fontSize="2.6"
-                        fontFamily="IBM Plex Mono, monospace"
-                      >
-                        ~{distMm} mm (sim)
-                      </text>
-                    </g>
-                  );
-                })}
-                {pendingPoint && (
-                  <circle cx={pendingPoint.x} cy={pendingPoint.y} r="0.8" fill="#5EEAD4" />
-                )}
-              </svg>
-            )}
 
             {/* Bottom-Left Overlay */}
             <div className="pointer-events-none absolute bottom-3 left-3 z-10 text-[11px] font-mono text-[#94A3B8] tabular-nums">
@@ -1096,12 +881,8 @@ export const SimulatedDicomViewer: React.FC<SimulatedDicomViewerProps> = ({
 
             {/* Bottom-Right Calibration Note */}
             <div className="pointer-events-none absolute bottom-3 right-3 z-10 text-[11px] font-mono text-[#94A3B8]">
-              {tool === 'measure'
-                ? 'Click 2 points to place simulated ruler'
-                : tool === 'wl'
+              {tool === 'wl'
                 ? 'Drag vertically/horizontally to adjust W/L'
-                : visibleOverlays.length > 0
-                ? 'Click overlay to inspect structure'
                 : activeSeries && activeSeries.sliceCount > 1
                 ? 'Scroll wheel to step slices'
                 : 'Simulated single-view projection'}
@@ -1146,21 +927,6 @@ export const SimulatedDicomViewer: React.FC<SimulatedDicomViewerProps> = ({
             </div>
           )}
         </div>
-
-        {/* Collapsible Segmentation & Quantitative Analysis Side Panel */}
-        <div className={segmentationOpen ? 'flex shrink-0' : 'hidden'}>
-          <SegmentationAnalysisPanel
-            key={exam.id}
-            exam={exam}
-            segmentation={segmentation}
-            isReportLocked={isReportLocked}
-            onUpdateSegmentation={onUpdateSegmentation}
-            onSelectStructure={handleSelectStructure}
-            onTransferToReport={onTransferSegmentationToReport}
-            onClosePanel={() => onToggleSegmentationPanel(false)}
-            onNotify={onNotify}
-          />
-        </div>
       </div>
 
       {/* Series Selector & Thumbnail Strip */}
@@ -1194,148 +960,6 @@ export const SimulatedDicomViewer: React.FC<SimulatedDicomViewerProps> = ({
         </div>
       </div>
     </div>
-  );
-};
-
-interface SegmentationOverlayShapeProps {
-  item: SegmentationStructureResult;
-  isSelected: boolean;
-  fillOpacity: number;
-  strokeOpacity: number;
-  strokeWidth: number;
-  onSelect: () => void;
-}
-
-function getGeometryAnchor(geometry: OverlayGeometry): { x: number; y: number } {
-  if (geometry.kind === 'ellipse') {
-    return { x: geometry.cx, y: geometry.cy - geometry.ry - 6 };
-  }
-  if (geometry.kind === 'dual-ellipse') {
-    const first = geometry.items[0];
-    return first ? { x: first.cx, y: first.cy - first.ry - 6 } : { x: 192, y: 40 };
-  }
-  if (geometry.kind === 'rects') {
-    const first = geometry.items[0];
-    return first ? { x: first.x + first.width / 2, y: first.y - 6 } : { x: 192, y: 40 };
-  }
-  const firstPair = geometry.points.split(/\s+/)[0]?.split(',');
-  return {
-    x: Number(firstPair?.[0]) || 192,
-    y: (Number(firstPair?.[1]) || 40) - 6,
-  };
-}
-
-const SegmentationOverlayShape: React.FC<SegmentationOverlayShapeProps> = ({
-  item,
-  isSelected,
-  fillOpacity,
-  strokeOpacity,
-  strokeWidth,
-  onSelect,
-}) => {
-  const geom = item.geometry;
-  if (!geom) return null;
-
-  const anchor = getGeometryAnchor(geom);
-
-  return (
-    <g
-      onClick={(e) => {
-        e.stopPropagation();
-        onSelect();
-      }}
-      className="cursor-pointer"
-      role="button"
-      aria-label={`Select ${item.name} segmentation overlay`}
-    >
-      <title>{item.name}</title>
-      {geom.kind === 'ellipse' && (
-        <ellipse
-          cx={geom.cx}
-          cy={geom.cy}
-          rx={geom.rx}
-          ry={geom.ry}
-          transform={
-            geom.rotationDeg
-              ? `rotate(${geom.rotationDeg} ${geom.cx} ${geom.cy})`
-              : undefined
-          }
-          fill={item.color}
-          fillOpacity={fillOpacity}
-          stroke={isSelected ? '#FFFFFF' : item.color}
-          strokeOpacity={strokeOpacity}
-          strokeWidth={strokeWidth}
-        />
-      )}
-
-      {geom.kind === 'dual-ellipse' &&
-        geom.items.map((el, idx) => (
-          <ellipse
-            key={idx}
-            cx={el.cx}
-            cy={el.cy}
-            rx={el.rx}
-            ry={el.ry}
-            transform={
-              el.rotationDeg
-                ? `rotate(${el.rotationDeg} ${el.cx} ${el.cy})`
-                : undefined
-            }
-            fill={item.color}
-            fillOpacity={fillOpacity}
-            stroke={isSelected ? '#FFFFFF' : item.color}
-            strokeOpacity={strokeOpacity}
-            strokeWidth={strokeWidth}
-          />
-        ))}
-
-      {geom.kind === 'polygon' && (
-        <polygon
-          points={geom.points}
-          fill={item.color}
-          fillOpacity={fillOpacity}
-          stroke={isSelected ? '#FFFFFF' : item.color}
-          strokeOpacity={strokeOpacity}
-          strokeWidth={strokeWidth}
-        />
-      )}
-
-      {geom.kind === 'rects' &&
-        geom.items.map((rect, idx) => (
-          <rect
-            key={idx}
-            x={rect.x}
-            y={rect.y}
-            width={rect.width}
-            height={rect.height}
-            rx={rect.rx ?? 2}
-            fill={item.color}
-            fillOpacity={fillOpacity}
-            stroke={isSelected ? '#FFFFFF' : item.color}
-            strokeOpacity={strokeOpacity}
-            strokeWidth={strokeWidth}
-          />
-        ))}
-
-      {isSelected && (
-        <g className="pointer-events-none">
-          <text
-            x={Math.max(20, Math.min(364, anchor.x))}
-            y={Math.max(16, anchor.y)}
-            textAnchor="middle"
-            fill="#FFFFFF"
-            stroke="#0B1117"
-            strokeWidth="3"
-            paintOrder="stroke"
-            fontSize="11"
-            fontWeight="600"
-            fontFamily="Plus Jakarta Sans, sans-serif"
-          >
-            {item.name}
-          </text>
-        </g>
-      )}
-    </g>
   );
 };
 

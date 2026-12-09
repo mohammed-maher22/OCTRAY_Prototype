@@ -4,12 +4,7 @@ export type PriorityLevel = 'STAT' | 'Urgent' | 'Routine';
 
 export type ModalityType = 'CT' | 'MRI' | 'XR' | 'US';
 
-export type ExaminationType =
-  | 'Chest Radiograph (PA & Lateral)'
-  | 'CT Head without Contrast'
-  | 'MRI Knee (Right)'
-  | 'CT Abdomen & Pelvis with Contrast'
-  | 'MRI Lumbar Spine';
+export type ExaminationType = 'CT Abdomen Pelvis';
 
 export type PhantomType =
   | 'chest-pa'
@@ -66,91 +61,26 @@ export interface ReportVersion {
   note?: string;
 }
 
-export type NormalityClassification =
-  | 'Normal'
-  | 'Abnormal'
-  | 'Indeterminate'
-  | 'Assessment Unavailable';
-
-export type SegmentationReviewStatus =
-  | 'pending'
-  | 'accepted'
-  | 'rejected'
-  | 'corrected';
-
-export type OverlayGeometry =
-  | {
-      kind: 'ellipse';
-      cx: number;
-      cy: number;
-      rx: number;
-      ry: number;
-      rotationDeg?: number;
-    }
-  | {
-      kind: 'dual-ellipse';
-      items: Array<{
-        cx: number;
-        cy: number;
-        rx: number;
-        ry: number;
-        rotationDeg?: number;
-      }>;
-    }
-  | {
-      kind: 'polygon';
-      points: string;
-    }
-  | {
-      kind: 'rects';
-      items: Array<{
-        x: number;
-        y: number;
-        width: number;
-        height: number;
-        rx?: number;
-      }>;
-    };
-
-export interface SegmentationStructureResult {
+export interface DbStudyFileMeta {
   id: string;
-  name: string;
-  regionId: string;
-  regionLabel: string;
-  color: string;
-  supported: boolean;
-  unsupportedReason?: string;
-  volumeCm3: number | null;
-  meanHu: number | null;
-  normality: NormalityClassification;
-  referenceCriteria: string;
-  rationale?: string;
-  visibleOnOverlay: boolean;
-  reviewStatus: SegmentationReviewStatus;
-  correctedVolumeCm3?: number | null;
-  correctedMeanHu?: number | null;
-  correctedNormality?: NormalityClassification;
-  correctionNote?: string;
-  includeInReport: boolean;
-  sliceRange?: [number, number];
-  geometry?: OverlayGeometry;
+  storagePath: string;
+  originalName: string;
+  sizeBytes: number;
 }
 
-export interface StudySegmentationState {
-  status: 'idle' | 'processing' | 'completed' | 'error';
-  selectedRegionId: string;
-  overlayVisible: boolean;
-  overlayOpacity: number;
-  selectedStructureId: string | null;
-  results: SegmentationStructureResult[];
-  lastAnalyzedAt?: string;
-  errorMessage?: string;
-  radiologistApprovalConfirmed: boolean;
-  lastTransferredAt?: string;
+export interface SubmittedReportRecord {
+  id: string;
+  version: number;
+  content: ReportFields & { templateId?: string };
+  submittedBy: string | null;
+  submitterName: string;
+  submittedAt: string;
 }
 
 export interface ExaminationRecord {
   id: string;
+  orgId?: string;
+  patientDbId?: string;
   patientName: string;
   patientId: string;
   dob: string;
@@ -160,16 +90,18 @@ export interface ExaminationRecord {
   examinationType: ExaminationType;
   modality: ModalityType;
   examDateTime: string;
-  referringPhysician: string;
   assignedRadiologist: string;
   clinicalIndication: string;
   studyDescription: string;
   institutionName: string;
   phase: StudyPhase;
   priority: PriorityLevel;
+  uploadStatus?: 'uploading' | 'ready';
   startedAt?: string;
   completedAt?: string;
-  isDemoCreated?: boolean;
+  studyFile?: DbStudyFileMeta | null;
+  latestSubmittedReport?: SubmittedReportRecord | null;
+  submittedReports?: SubmittedReportRecord[];
   series: StudySeries[];
   templateId: string;
   currentFields: ReportFields;
@@ -177,7 +109,6 @@ export interface ExaminationRecord {
   lastSavedAt: string;
   versions: ReportVersion[];
   activeVersionNumber: number;
-  segmentation?: StudySegmentationState;
 }
 
 export interface ReportTemplateSection {

@@ -42,12 +42,7 @@ export const AnalyticsScreen: React.FC<AnalyticsScreenProps> = ({ examinations }
 
     const volumeByExamType = Array.from(byTypeMap.entries()).map(([type, counts]) => ({
       type,
-      shortLabel: type
-        .replace('Chest Radiograph (PA & Lateral)', 'Chest XR')
-        .replace('CT Head without Contrast', 'CT Head')
-        .replace('MRI Knee (Right)', 'MRI Knee')
-        .replace('CT Abdomen & Pelvis with Contrast', 'CT Abd/Pelvis')
-        .replace('MRI Lumbar Spine', 'MRI L-Spine'),
+      shortLabel: type.replace('CT Abdomen Pelvis', 'CT Abd/Pelvis'),
       total: counts.total,
       done: counts.done,
     }));
@@ -89,13 +84,13 @@ export const AnalyticsScreen: React.FC<AnalyticsScreenProps> = ({ examinations }
         <div>
           <h1 className="text-2xl font-bold tracking-tight text-[#17212D]">Analytics</h1>
           <p className="mt-1 text-sm text-[#64748B]">
-            Operational workstation throughput and phase distribution · Demo data only
+            Operational workstation throughput and phase distribution for your institution
           </p>
         </div>
 
         <div className="inline-flex items-center gap-2 rounded-lg border border-[#BFDBFE] bg-[#EFF6FF] px-3 py-1.5 text-xs text-[#2563EB]">
           <Info className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
-          <span>Simulated demo data — Not clinical performance benchmarks</span>
+          <span>Live institution queue metrics across ready studies</span>
         </div>
       </div>
 
@@ -152,7 +147,7 @@ export const AnalyticsScreen: React.FC<AnalyticsScreenProps> = ({ examinations }
                 Reporting Volume by Examination Type
               </h2>
               <p className="text-xs text-[#64748B]">
-                Total studies vs. Done reports in current demo session
+                Total studies vs. Done reports in current queue
               </p>
             </div>
             <div className="flex items-center gap-4 text-xs text-[#64748B]">

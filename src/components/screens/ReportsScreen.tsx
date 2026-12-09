@@ -3,6 +3,7 @@ import { Download, Eye, FileEdit, Search } from 'lucide-react';
 import {
   ExaminationRecord,
   OctraySettings,
+  ReportFields,
   ReportTemplate,
   StudyPhase,
 } from '../../types/octray';
@@ -19,7 +20,6 @@ interface ReportsScreenProps {
   templates: ReportTemplate[];
   settings: OctraySettings;
   onOpenExamWorkspace: (examId: string) => void;
-  onUpdateExam: (updated: ExaminationRecord) => void;
   onNotify: (
     title: string,
     description?: string,
@@ -32,12 +32,13 @@ export const ReportsScreen: React.FC<ReportsScreenProps> = ({
   templates,
   settings,
   onOpenExamWorkspace,
-  onUpdateExam,
   onNotify,
 }) => {
   const [search, setSearch] = useState('');
   const [phaseFilter, setPhaseFilter] = useState<'ALL' | StudyPhase>('ALL');
-  const [dateFilter, setDateFilter] = useState<'ALL' | 'TODAY' | 'LAST_7_DAYS'>('ALL');
+  const [dateFilter, setDateFilter] = useState<'ALL' | 'TODAY' | 'LAST_7_DAYS'>(
+    'ALL'
+  );
   const [previewExamId, setPreviewExamId] = useState<string | null>(null);
   const [nowMs, setNowMs] = useState<number>(() => Date.now());
 
@@ -63,37 +64,68 @@ export const ReportsScreen: React.FC<ReportsScreenProps> = ({
 
     return examinations
       .filter((exam) => {
+        const submitter =
+          exam.latestSubmittedReport?.submitterName || exam.assignedRadiologist;
         if (
           q &&
           !exam.patientName.toLowerCase().includes(q) &&
           !exam.patientId.toLowerCase().includes(q) &&
           !exam.examinationType.toLowerCase().includes(q) &&
-          !exam.assignedRadiologist.toLowerCase().includes(q)
+          !submitter.toLowerCase().includes(q)
         ) {
           return false;
         }
         if (phaseFilter !== 'ALL' && exam.phase !== phaseFilter) {
           return false;
         }
+        const refDate =
+          exam.latestSubmittedReport?.submittedAt ||
+          exam.completedAt ||
+          exam.examDateTime;
         if (dateFilter === 'TODAY') {
-          const refDate = exam.completedAt || exam.examDateTime;
           if (new Date(refDate).toDateString() !== todayStr) return false;
         } else if (dateFilter === 'LAST_7_DAYS') {
-          const refTime = new Date(exam.completedAt || exam.examDateTime).getTime();
+          const refTime = new Date(refDate).getTime();
           if (now.getTime() - refTime > 7 * 24 * 60 * 60 * 1000) return false;
         }
         return true;
       })
-      .sort(
-        (a, b) =>
-          new Date(b.lastSavedAt).getTime() - new Date(a.lastSavedAt).getTime()
-      );
+      .sort((a, b) => {
+        const aTime = new Date(
+          a.latestSubmittedReport?.submittedAt || a.lastSavedAt || a.examDateTime
+        ).getTime();
+        const bTime = new Date(
+          b.latestSubmittedReport?.submittedAt || b.lastSavedAt || b.examDateTime
+        ).getTime();
+        return bTime - aTime;
+      });
   }, [examinations, search, phaseFilter, dateFilter]);
 
   const handleDownloadPdf = (exam: ExaminationRecord) => {
-    const tpl = templates.find((t) => t.id === exam.templateId);
+    const submitted = exam.latestSubmittedReport;
+    if (!submitted) {
+      onNotify(
+        'No submitted report',
+        'Only submitted database reports can be exported to PDF.',
+        'warning'
+      );
+      return;
+    }
+
+    const tpl = templates.find(
+      (t) => t.id === (submitted.content.templateId || exam.templateId)
+    );
+    const pdfFields: ReportFields = {
+      findings: submitted.content.findings,
+      impression: submitted.content.impression,
+      comparison: submitted.content.comparison || 'None Available',
+      technique: submitted.content.technique,
+      clinicalIndication:
+        submitted.content.clinicalIndication || exam.clinicalIndication,
+    };
+
     try {
-      const file = downloadReportPdf(exam, settings, tpl);
+      const file = downloadReportPdf(exam, settings, tpl, pdfFields);
       onNotify('PDF downloaded', file, 'success');
     } catch {
       onNotify('PDF generation failed', 'Please retry.', 'error');
@@ -104,9 +136,12 @@ export const ReportsScreen: React.FC<ReportsScreenProps> = ({
     <div className="p-6 space-y-6 max-w-[1440px] mx-auto">
       <div className="flex flex-wrap items-center justify-between gap-4">
         <div>
-          <h1 className="text-2xl font-bold tracking-tight text-[#17212D]">Reports</h1>
+          <h1 className="text-2xl font-bold tracking-tight text-[#17212D]">
+            Reports
+          </h1>
           <p className="mt-1 text-sm text-[#64748B]">
-            Locate finalized clinical reports for PDF export or resume in-progress drafts.
+            Locate submitted clinical reports from the database for PDF export or
+            open active studies.
           </p>
         </div>
 
@@ -176,11 +211,13 @@ export const ReportsScreen: React.FC<ReportsScreenProps> = ({
         </select>
       </div>
 
-      {/* Reports Table (Report Phases, Reporting Time, no Version column) */}
+      {/* Reports Table */}
       <div className="rounded-lg border border-[#DCE2EA] bg-white overflow-hidden">
         {filteredReports.length === 0 ? (
           <div className="px-6 py-14 text-center">
-            <p className="text-sm font-semibold text-[#17212D]">No matching reports</p>
+            <p className="text-sm font-semibold text-[#17212D]">
+              No matching reports
+            </p>
             <p className="mt-1 text-xs text-[#64748B]">
               Try clearing your search or selecting a broader date filter.
             </p>
@@ -192,29 +229,43 @@ export const ReportsScreen: React.FC<ReportsScreenProps> = ({
                 <tr className="border-b border-[#DCE2EA] bg-[#F8FAFC] text-[12px] font-semibold text-[#64748B]">
                   <th className="px-4 py-3 whitespace-nowrap">Patient ID</th>
                   <th className="px-4 py-3 whitespace-nowrap">Patient name</th>
-                  <th className="px-4 py-3 whitespace-nowrap">Examination type</th>
+                  <th className="px-4 py-3 whitespace-nowrap">
+                    Examination type
+                  </th>
                   <th className="px-4 py-3 whitespace-nowrap">Report phases</th>
                   <th className="px-4 py-3 whitespace-nowrap">Reporting time</th>
                   <th className="px-4 py-3 whitespace-nowrap">Radiologist</th>
-                  <th className="px-4 py-3 whitespace-nowrap">Approval / Saved date</th>
-                  <th className="px-4 py-3 text-right whitespace-nowrap">Actions</th>
+                  <th className="px-4 py-3 whitespace-nowrap">
+                    Submitted date
+                  </th>
+                  <th className="px-4 py-3 text-right whitespace-nowrap">
+                    Actions
+                  </th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-[#DCE2EA] text-[13px]">
                 {filteredReports.map((exam) => {
-                  const isDone = exam.phase === 'Done';
-                  const activeVer = exam.versions.find(
-                    (v) => v.versionNumber === exam.activeVersionNumber
-                  );
+                  const submitted = exam.latestSubmittedReport;
+                  const hasSubmitted = Boolean(submitted);
                   const reportingDuration =
                     exam.phase === 'Requested'
                       ? '—'
                       : exam.phase === 'Done'
-                      ? formatReportingDuration(exam.startedAt, exam.completedAt)
-                      : formatReportingDuration(exam.startedAt, undefined, nowMs);
+                      ? formatReportingDuration(
+                          exam.startedAt || exam.examDateTime,
+                          submitted?.submittedAt || exam.completedAt
+                        )
+                      : formatReportingDuration(
+                          exam.startedAt || exam.examDateTime,
+                          undefined,
+                          nowMs
+                        );
 
                   return (
-                    <tr key={exam.id} className="hover:bg-[#F8FAFC] transition-colors">
+                    <tr
+                      key={exam.id}
+                      className="hover:bg-[#F8FAFC] transition-colors"
+                    >
                       <td className="px-4 py-3 font-mono text-xs text-[#64748B] tabular-nums whitespace-nowrap">
                         {exam.patientId}
                       </td>
@@ -231,25 +282,30 @@ export const ReportsScreen: React.FC<ReportsScreenProps> = ({
                         {reportingDuration}
                       </td>
                       <td className="px-4 py-3 text-[#64748B] whitespace-nowrap">
-                        {activeVer?.approvedBy || exam.assignedRadiologist}
+                        {submitted?.submitterName || exam.assignedRadiologist}
                       </td>
                       <td className="px-4 py-3 font-mono text-xs text-[#64748B] tabular-nums whitespace-nowrap">
-                        {isDone
-                          ? formatClinicalDateTime(activeVer?.approvedAt || exam.completedAt)
+                        {submitted
+                          ? `v${submitted.version} · ${formatClinicalDateTime(
+                              submitted.submittedAt
+                            )}`
                           : exam.phase === 'In Progress'
-                          ? `Draft · ${formatClinicalDateTime(exam.lastSavedAt)}`
+                          ? 'In Progress'
                           : 'Not opened'}
                       </td>
                       <td className="px-4 py-3 text-right whitespace-nowrap">
                         <div className="inline-flex items-center gap-2">
-                          {isDone ? (
+                          {hasSubmitted ? (
                             <>
                               <button
                                 type="button"
                                 onClick={() => setPreviewExamId(exam.id)}
                                 className="inline-flex items-center gap-1 rounded-md border border-[#DCE2EA] bg-white px-2.5 py-1.5 text-xs font-medium text-[#17212D] hover:bg-[#F4F6F9]"
                               >
-                                <Eye className="w-3.5 h-3.5 text-[#64748B]" aria-hidden="true" />
+                                <Eye
+                                  className="w-3.5 h-3.5 text-[#64748B]"
+                                  aria-hidden="true"
+                                />
                                 <span>View</span>
                               </button>
                               <button
@@ -257,7 +313,10 @@ export const ReportsScreen: React.FC<ReportsScreenProps> = ({
                                 onClick={() => handleDownloadPdf(exam)}
                                 className="inline-flex items-center gap-1 rounded-md bg-[#0F766E] px-2.5 py-1.5 text-xs font-medium text-white hover:bg-[#115E59]"
                               >
-                                <Download className="w-3.5 h-3.5" aria-hidden="true" />
+                                <Download
+                                  className="w-3.5 h-3.5"
+                                  aria-hidden="true"
+                                />
                                 <span>PDF</span>
                               </button>
                             </>
@@ -267,9 +326,14 @@ export const ReportsScreen: React.FC<ReportsScreenProps> = ({
                               onClick={() => onOpenExamWorkspace(exam.id)}
                               className="inline-flex items-center gap-1 rounded-md border border-[#0F766E] bg-white px-3 py-1.5 text-xs font-medium text-[#0F766E] hover:bg-[#0F766E] hover:text-white transition-colors"
                             >
-                              <FileEdit className="w-3.5 h-3.5" aria-hidden="true" />
+                              <FileEdit
+                                className="w-3.5 h-3.5"
+                                aria-hidden="true"
+                              />
                               <span>
-                                {exam.phase === 'Requested' ? 'Open study' : 'Resume editing'}
+                                {exam.phase === 'Requested'
+                                  ? 'Open study'
+                                  : 'Resume editing'}
                               </span>
                             </button>
                           )}
@@ -284,42 +348,38 @@ export const ReportsScreen: React.FC<ReportsScreenProps> = ({
         )}
       </div>
 
-      {/* Read-only / Finalized Report Preview Modal */}
-      {previewExam && (
+      {/* Read-only Submitted Report Preview Modal */}
+      {previewExam && previewExam.latestSubmittedReport && (
         <ReportPreviewModal
           open={Boolean(previewExam)}
           exam={previewExam}
           settings={settings}
-          template={templates.find((t) => t.id === previewExam.templateId)}
-          draftFields={previewExam.currentFields}
-          fieldOrigin={previewExam.fieldOrigin}
-          onClose={() => setPreviewExamId(null)}
-          onMarkAllReviewed={() => {}}
-          onApproveAndFinalize={() => {}}
-          onCreateNewVersion={() => {
-            const nextVer =
-              Math.max(...previewExam.versions.map((v) => v.versionNumber), 0) + 1;
-            const nowIso = new Date().toISOString();
-            onUpdateExam({
-              ...previewExam,
-              phase: 'In Progress',
-              activeVersionNumber: nextVer,
-              lastSavedAt: nowIso,
-              versions: [
-                ...previewExam.versions,
-                {
-                  versionNumber: nextVer,
-                  createdAt: nowIso,
-                  createdBy: settings.radiologistName,
-                  phase: 'In Progress',
-                  fields: structuredClone(previewExam.currentFields),
-                  note: 'Addendum created from Reports directory.',
-                },
-              ],
-            });
-            setPreviewExamId(null);
-            onOpenExamWorkspace(previewExam.id);
+          template={templates.find(
+            (t) =>
+              t.id ===
+              (previewExam.latestSubmittedReport?.content.templateId ||
+                previewExam.templateId)
+          )}
+          draftFields={{
+            findings: previewExam.latestSubmittedReport.content.findings,
+            impression: previewExam.latestSubmittedReport.content.impression,
+            comparison:
+              previewExam.latestSubmittedReport.content.comparison ||
+              'None Available',
+            technique: previewExam.latestSubmittedReport.content.technique,
+            clinicalIndication:
+              previewExam.latestSubmittedReport.content.clinicalIndication ||
+              previewExam.clinicalIndication,
           }}
+          fieldOrigin={{
+            findings: 'physician-reviewed',
+            impression: 'physician-reviewed',
+            comparison: 'physician-reviewed',
+            technique: 'physician-reviewed',
+            clinicalIndication: 'physician-reviewed',
+          }}
+          readOnlyPreview={true}
+          onClose={() => setPreviewExamId(null)}
           onNotify={onNotify}
         />
       )}
