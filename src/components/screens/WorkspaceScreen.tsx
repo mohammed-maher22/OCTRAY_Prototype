@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import type { JSONContent } from '@tiptap/react';
 import {
   AlertCircle,
   ArrowLeft,
@@ -16,14 +17,16 @@ import {
   useGroupRef,
 } from 'react-resizable-panels';
 import {
-  AiFieldOrigin,
-  ExaminationRecord,
-  OctraySettings,
-  ReportFields,
-  ReportSectionKey,
-  ReportTemplate,
-  SmartPreset,
-} from '../../types/octray';
+  docToSections,
+  unresolvedPlaceholders,
+  type ReportContent,
+} from '../../lib/reportDoc';
+import {
+  fetchTemplates,
+  templateDoc,
+  type ReportTemplate,
+} from '../../services/templates';
+import { ExaminationRecord } from '../../types/octray';
 import {
   fetchExaminationDetail,
   fetchLatestReportSummary,
@@ -40,10 +43,6 @@ import {
   downloadReportPdf,
   formatClinicalDateTime,
 } from '../../services/pdfGenerator';
-import {
-  richHtmlToPlainText,
-  stripAiPrefixPreservingFormatting,
-} from '../../utils/richText';
 import { ConfirmDialog } from '../common/ConfirmDialog';
 import { ReportPreviewModal } from './ReportPreviewModal';
 import { ImagingViewer } from '../viewer/ImagingViewer';
@@ -55,13 +54,10 @@ interface WorkspaceScreenProps {
   examId: string;
   userId: string;
   userName: string;
-  templates: ReportTemplate[];
-  smartPresets: SmartPreset[];
-  settings: OctraySettings;
+  templatesRevision?: number;
   onBackToWorklist: () => void;
   onExamUpdated: (updated: ExaminationRecord) => void;
   onExamsRefreshNeeded: () => Promise<void>;
-  onSaveNewPreset: (preset: Omit<SmartPreset, 'id' | 'createdAt'>) => void;
   onNotify: (
     title: string,
     description?: string,
@@ -69,15 +65,12 @@ interface WorkspaceScreenProps {
   ) => void;
 }
 
-const ALL_REPORT_KEYS: ReportSectionKey[] = [
-  'findings',
-  'impression',
-  'comparison',
-  'technique',
-  'clinicalIndication',
-];
-
 const WORKSPACE_SPLIT_STORAGE_ID = 'octray-workspace-split';
+
+const EMPTY_DOC: JSONContent = {
+  type: 'doc',
+  content: [{ type: 'paragraph' }],
+};
 
 function buildConflictMessage(
   latest: LatestReportSummary,
@@ -103,20 +96,21 @@ export const WorkspaceScreen: React.FC<WorkspaceScreenProps> = ({
   examId,
   userId,
   userName,
-  templates,
-  smartPresets,
-  settings,
+  templatesRevision = 0,
   onBackToWorklist,
   onExamUpdated,
   onExamsRefreshNeeded,
-  onSaveNewPreset,
   onNotify,
 }) => {
-  // Loaded DB examination state
+  // Loaded DB examination & templates state
   const [exam, setExam] = useState<ExaminationRecord | null>(null);
   const [loadingExam, setLoadingExam] = useState<boolean>(true);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [notFound, setNotFound] = useState<boolean>(false);
+
+  const [templates, setTemplates] = useState<ReportTemplate[]>([]);
+  const [templatesLoading, setTemplatesLoading] = useState<boolean>(true);
+  const [templatesError, setTemplatesError] = useState<string | null>(null);
 
   // Layout state (drawer, pane maximize, responsive <1024px tabs)
   const [drawerOpen, setDrawerOpen] = useState(false);
@@ -139,37 +133,32 @@ export const WorkspaceScreen: React.FC<WorkspaceScreenProps> = ({
   });
 
   // Local editor & device draft state
-  const [fields, setFields] = useState<ReportFields>({
-    findings: '',
-    impression: '',
-    comparison: 'None Available',
-    technique: '',
-    clinicalIndication: '',
-  });
-  const [fieldOrigin, setFieldOrigin] = useState<AiFieldOrigin>({});
-  const [selectedTemplateId, setSelectedTemplateId] = useState<string>(
-    settings.defaultTemplateId
-  );
+  const [selectedTemplateId, setSelectedTemplateId] = useState<string>('');
+  const [editorInitialDoc, setEditorInitialDoc] = useState<JSONContent>(EMPTY_DOC);
+  const [doc, setDoc] = useState<JSONContent>(EMPTY_DOC);
+  const [editorResetCount, setEditorResetCount] = useState<number>(0);
+  const [hasEditedDoc, setHasEditedDoc] = useState<boolean>(false);
   const [hasLocalDraft, setHasLocalDraft] = useState<boolean>(false);
   const [draftSavedAt, setDraftSavedAt] = useState<string | null>(null);
   const [draftBaseVersion, setDraftBaseVersion] = useState<number>(0);
   const [saveState, setSaveState] = useState<'idle' | 'unsaved' | 'saving' | 'saved'>(
     'idle'
   );
-  const [editorResetKey, setEditorResetKey] = useState<number>(0);
   const [newerVersionWarning, setNewerVersionWarning] = useState<string | null>(
     null
   );
+  const [unresolvedSubmitErrors, setUnresolvedSubmitErrors] = useState<string[]>(
+    []
+  );
 
-  // Preview & Submit state
+  // Modals & confirmations
+  const [pendingTemplateSwitchId, setPendingTemplateSwitchId] = useState<
+    string | null
+  >(null);
   const [previewOpen, setPreviewOpen] = useState(false);
   const [confirmSubmitOpen, setConfirmSubmitOpen] = useState(false);
   const [isSubmitting, setIsSubmitting] = useState(false);
 
-  const templatesRef = useRef(templates);
-  templatesRef.current = templates;
-  const defaultTemplateIdRef = useRef(settings.defaultTemplateId);
-  defaultTemplateIdRef.current = settings.defaultTemplateId;
   const parentCallbacksRef = useRef({ onExamUpdated, onExamsRefreshNeeded });
   parentCallbacksRef.current = { onExamUpdated, onExamsRefreshNeeded };
 
@@ -211,44 +200,19 @@ export const WorkspaceScreen: React.FC<WorkspaceScreenProps> = ({
     [maximizedPane, groupRef]
   );
 
-  const getDefaultTemplate = useCallback(() => {
-    const list = templatesRef.current;
-    return (
-      list.find((t) => t.id === defaultTemplateIdRef.current) ??
-      list.find((t) => t.isDefault) ??
-      list[0]
-    );
-  }, []);
-
-  const activeTemplate = useMemo(
-    () =>
-      templates.find((t) => t.id === selectedTemplateId) ??
-      templates.find((t) => t.isDefault) ??
-      templates[0],
-    [templates, selectedTemplateId]
-  );
-
   const hydrateEditorFromRecord = useCallback(
-    (record: ExaminationRecord) => {
-      const defaultTpl = getDefaultTemplate();
+    (record: ExaminationRecord, templateList: ReportTemplate[]) => {
+      const defaultTpl = templateList[0] ?? null;
       const existingDraft = loadExamDraft(userId, record.id);
 
+      let initialDoc: JSONContent = EMPTY_DOC;
+      let nextTemplateId = defaultTpl?.id ?? '';
+
       if (existingDraft) {
-        setFields({
-          ...existingDraft.fields,
-          comparison: existingDraft.fields.comparison || 'None Available',
-          clinicalIndication:
-            existingDraft.fields.clinicalIndication || record.clinicalIndication,
-          technique:
-            existingDraft.fields.technique ||
-            defaultTpl?.normalPresetFields.technique ||
-            '',
-        });
-        setFieldOrigin(existingDraft.fieldOrigin);
-        setSelectedTemplateId(
-          existingDraft.templateId || defaultTpl?.id || 'tpl-standard-structured'
-        );
+        initialDoc = existingDraft.content.doc;
+        nextTemplateId = existingDraft.content.templateId || '';
         setHasLocalDraft(true);
+        setHasEditedDoc(true);
         setDraftSavedAt(existingDraft.savedAt);
         setDraftBaseVersion(existingDraft.baseReportVersion);
         setSaveState('saved');
@@ -271,65 +235,59 @@ export const WorkspaceScreen: React.FC<WorkspaceScreenProps> = ({
         }
       } else if (record.latestSubmittedReport) {
         const rep = record.latestSubmittedReport;
-        setFields({
-          findings: rep.content.findings,
-          impression: rep.content.impression,
-          comparison: rep.content.comparison || 'None Available',
-          technique:
-            rep.content.technique ||
-            defaultTpl?.normalPresetFields.technique ||
-            '',
-          clinicalIndication:
-            rep.content.clinicalIndication || record.clinicalIndication,
-        });
-        setFieldOrigin({
-          findings: 'physician-reviewed',
-          impression: 'physician-reviewed',
-          comparison: 'physician-reviewed',
-          technique: 'physician-reviewed',
-          clinicalIndication: 'physician-reviewed',
-        });
-        setSelectedTemplateId(
-          rep.content.templateId || defaultTpl?.id || 'tpl-standard-structured'
-        );
+        initialDoc = rep.content.doc;
+        nextTemplateId = rep.content.templateId || '';
         setHasLocalDraft(false);
+        setHasEditedDoc(false);
         setDraftSavedAt(null);
         setDraftBaseVersion(rep.version);
         setSaveState('idle');
         setNewerVersionWarning(null);
       } else {
-        setFields({
-          findings: defaultTpl?.normalPresetFields.findings || '',
-          impression: defaultTpl?.normalPresetFields.impression || '',
-          comparison:
-            defaultTpl?.normalPresetFields.comparison || 'None Available',
-          technique: defaultTpl?.normalPresetFields.technique || '',
-          clinicalIndication: record.clinicalIndication,
-        });
-        setFieldOrigin({
-          comparison: 'manual',
-          clinicalIndication: 'manual',
-        });
-        setSelectedTemplateId(defaultTpl?.id || 'tpl-standard-structured');
+        initialDoc = defaultTpl ? templateDoc(defaultTpl) : EMPTY_DOC;
+        nextTemplateId = defaultTpl?.id ?? '';
         setHasLocalDraft(false);
+        setHasEditedDoc(false);
         setDraftSavedAt(null);
         setDraftBaseVersion(0);
         setSaveState('idle');
         setNewerVersionWarning(null);
       }
 
-      setEditorResetKey((k) => k + 1);
+      setSelectedTemplateId(nextTemplateId);
+      setEditorInitialDoc(initialDoc);
+      setDoc(initialDoc);
+      setUnresolvedSubmitErrors([]);
+      setEditorResetCount((k) => k + 1);
     },
-    [userId, getDefaultTemplate]
+    [userId]
   );
 
   const loadWorkspaceExam = useCallback(async () => {
     setLoadingExam(true);
     setLoadError(null);
     setNotFound(false);
+    setTemplatesLoading(true);
+    setTemplatesError(null);
 
     try {
-      const detail = await fetchExaminationDetail(examId);
+      const [detail, tplResult] = await Promise.all([
+        fetchExaminationDetail(examId),
+        fetchTemplates()
+          .then((list) => ({ list, error: null as string | null }))
+          .catch((err: unknown) => ({
+            list: [] as ReportTemplate[],
+            error:
+              err instanceof Error
+                ? err.message
+                : 'Unable to load report templates.',
+          })),
+      ]);
+
+      setTemplates(tplResult.list);
+      setTemplatesError(tplResult.error);
+      setTemplatesLoading(false);
+
       if (!detail) {
         setExam(null);
         setNotFound(true);
@@ -355,8 +313,9 @@ export const WorkspaceScreen: React.FC<WorkspaceScreenProps> = ({
 
       setExam(resolved);
       parentCallbacksRef.current.onExamUpdated(resolved);
-      hydrateEditorFromRecord(resolved);
+      hydrateEditorFromRecord(resolved, tplResult.list);
     } catch (err) {
+      setTemplatesLoading(false);
       setLoadError(
         err instanceof Error
           ? err.message
@@ -373,13 +332,44 @@ export const WorkspaceScreen: React.FC<WorkspaceScreenProps> = ({
     preMaximizeLayoutRef.current = null;
     setPreviewOpen(false);
     setConfirmSubmitOpen(false);
+    setPendingTemplateSwitchId(null);
     void loadWorkspaceExam();
   }, [examId, loadWorkspaceExam]);
 
+  // Reload template list when templates are updated/deleted on TemplatesScreen
+  useEffect(() => {
+    if (templatesRevision === 0) return;
+    let cancelled = false;
+    setTemplatesLoading(true);
+    setTemplatesError(null);
+    void fetchTemplates()
+      .then((list) => {
+        if (!cancelled) {
+          setTemplates(list);
+        }
+      })
+      .catch((err: unknown) => {
+        if (!cancelled) {
+          setTemplatesError(
+            err instanceof Error
+              ? err.message
+              : 'Unable to load report templates.'
+          );
+        }
+      })
+      .finally(() => {
+        if (!cancelled) {
+          setTemplatesLoading(false);
+        }
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [templatesRevision]);
+
   const persistDraftNow = useCallback(
     (
-      nextFields: ReportFields,
-      nextOrigin: AiFieldOrigin,
+      nextDoc: JSONContent,
       nextTemplateId: string,
       explicitToast = false
     ) => {
@@ -390,10 +380,14 @@ export const WorkspaceScreen: React.FC<WorkspaceScreenProps> = ({
           ? draftBaseVersion
           : exam.latestSubmittedReport?.version ?? 0;
 
-      const ok = saveExamDraft(userId, exam.id, {
-        fields: nextFields,
-        fieldOrigin: nextOrigin,
+      const content: ReportContent = {
+        format: 'tiptap-v1',
         templateId: nextTemplateId,
+        doc: nextDoc,
+      };
+
+      const ok = saveExamDraft(userId, exam.id, {
+        content,
         savedAt: nowIso,
         baseReportVersion: baseVer,
       });
@@ -426,15 +420,29 @@ export const WorkspaceScreen: React.FC<WorkspaceScreenProps> = ({
     if (!exam || saveState !== 'unsaved') return;
     const timer = window.setTimeout(() => {
       setSaveState('saving');
-      persistDraftNow(fields, fieldOrigin, selectedTemplateId, false);
+      persistDraftNow(doc, selectedTemplateId, false);
     }, 650);
     return () => window.clearTimeout(timer);
-  }, [exam, fields, fieldOrigin, selectedTemplateId, saveState, persistDraftNow]);
+  }, [exam, doc, selectedTemplateId, saveState, persistDraftNow]);
+
+  const handleDocChange = useCallback(
+    (nextDoc: JSONContent) => {
+      setDoc(nextDoc);
+      setHasEditedDoc(true);
+      setSaveState('unsaved');
+      if (unresolvedSubmitErrors.length > 0) {
+        setUnresolvedSubmitErrors(
+          Array.from(new Set(unresolvedPlaceholders(nextDoc)))
+        );
+      }
+    },
+    [unresolvedSubmitErrors.length]
+  );
 
   const handleDiscardDraft = () => {
     if (!exam) return;
     clearExamDraft(userId, exam.id);
-    hydrateEditorFromRecord(exam);
+    hydrateEditorFromRecord(exam, templates);
     onNotify(
       'Draft discarded',
       exam.latestSubmittedReport
@@ -444,95 +452,35 @@ export const WorkspaceScreen: React.FC<WorkspaceScreenProps> = ({
     );
   };
 
-  const updateField = (
-    key: ReportSectionKey,
-    value: string,
-    originOverride?: AiFieldOrigin[ReportSectionKey]
-  ) => {
-    const nextFields = { ...fields, [key]: value };
-    const nextOrigin: AiFieldOrigin = {
-      ...fieldOrigin,
-      [key]:
-        originOverride ??
-        (fieldOrigin[key] === 'ai-unreviewed'
-          ? 'physician-reviewed'
-          : fieldOrigin[key] ?? 'manual'),
-    };
-    setFields(nextFields);
-    setFieldOrigin(nextOrigin);
-    setSaveState('unsaved');
-  };
-
-  const markSectionReviewed = (key: ReportSectionKey) => {
-    const cleaned = stripAiPrefixPreservingFormatting(fields[key]);
-    const nextFields = { ...fields, [key]: cleaned };
-    const nextOrigin: AiFieldOrigin = {
-      ...fieldOrigin,
-      [key]: 'physician-reviewed',
-    };
-    setFields(nextFields);
-    setFieldOrigin(nextOrigin);
-    persistDraftNow(nextFields, nextOrigin, selectedTemplateId, false);
-    const labelMap: Record<ReportSectionKey, string> = {
-      findings: 'Findings',
-      impression: 'Impression',
-      comparison: 'Comparison',
-      technique: 'Technique',
-      clinicalIndication: 'Clinical Indication',
-    };
-    onNotify(
-      'Section marked reviewed',
-      `${labelMap[key]} confirmed by radiologist.`,
-      'info'
-    );
-  };
-
-  const markAllReviewed = () => {
-    const nextFields = { ...fields };
-    const nextOrigin: AiFieldOrigin = { ...fieldOrigin };
-    for (const k of ALL_REPORT_KEYS) {
-      if (nextOrigin[k] === 'ai-unreviewed') {
-        nextFields[k] = stripAiPrefixPreservingFormatting(nextFields[k]);
-        nextOrigin[k] = 'physician-reviewed';
+  const applyTemplateSwitch = useCallback(
+    (newTemplateId: string) => {
+      const tpl = templates.find((t) => t.id === newTemplateId);
+      if (!tpl) return;
+      const nextDoc = templateDoc(tpl);
+      if (exam && hasLocalDraft) {
+        clearExamDraft(userId, exam.id);
       }
-    }
-    setFields(nextFields);
-    setFieldOrigin(nextOrigin);
-    persistDraftNow(nextFields, nextOrigin, selectedTemplateId, false);
-    onNotify(
-      'All AI draft sections reviewed',
-      'Ready for report submission.',
-      'success'
-    );
-  };
+      setSelectedTemplateId(tpl.id);
+      setEditorInitialDoc(nextDoc);
+      setDoc(nextDoc);
+      setHasLocalDraft(false);
+      setHasEditedDoc(false);
+      setDraftSavedAt(null);
+      setSaveState('idle');
+      setUnresolvedSubmitErrors([]);
+      setEditorResetCount((k) => k + 1);
+      onNotify('Template loaded', `${tpl.name}`, 'info');
+    },
+    [templates, exam, hasLocalDraft, userId, onNotify]
+  );
 
-  // Switching template directly from upper toolbar (never overwrites existing edits)
   const handleSelectTemplateId = (newTemplateId: string) => {
-    setSelectedTemplateId(newTemplateId);
-    const tpl = templates.find((t) => t.id === newTemplateId);
-    if (!tpl) return;
-    const nextFields: ReportFields = {
-      findings: richHtmlToPlainText(fields.findings).trim()
-        ? fields.findings
-        : tpl.normalPresetFields.findings || '',
-      impression: richHtmlToPlainText(fields.impression).trim()
-        ? fields.impression
-        : tpl.normalPresetFields.impression || '',
-      comparison: fields.comparison.trim()
-        ? fields.comparison
-        : tpl.normalPresetFields.comparison || 'None Available',
-      technique: fields.technique.trim()
-        ? fields.technique
-        : tpl.normalPresetFields.technique || '',
-      clinicalIndication: fields.clinicalIndication,
-    };
-    setFields(nextFields);
-    persistDraftNow(nextFields, fieldOrigin, newTemplateId, false);
-    onNotify(
-      'Template selected',
-      `${tpl.name} applied without overwriting edits.`,
-      'info'
-    );
+    if (newTemplateId === selectedTemplateId) return;
+    if (hasEditedDoc || hasLocalDraft) {
+      setPendingTemplateSwitchId(newTemplateId);
+      return;
+    }
+    applyTemplateSwitch(newTemplateId);
   };
 
   const checkConflictBeforeSubmit = useCallback(async (): Promise<string | null> => {
@@ -551,38 +499,26 @@ export const WorkspaceScreen: React.FC<WorkspaceScreenProps> = ({
     }
   }, [exam, draftBaseVersion, draftSavedAt, newerVersionWarning]);
 
-  const missingRequiredFields = useMemo(() => {
-    const requiredKeys: Array<{ key: keyof ReportFields; label: string }> = [
-      { key: 'findings', label: 'Findings' },
-      { key: 'impression', label: 'Impression' },
-      { key: 'comparison', label: 'Comparison' },
-      { key: 'technique', label: 'Technique' },
-      { key: 'clinicalIndication', label: 'Clinical Indication' },
-    ];
-    return requiredKeys
-      .filter((s) => !richHtmlToPlainText(fields[s.key] || '').trim())
-      .map((s) => s.label);
-  }, [fields]);
-
-  const unreviewedAiSections = useMemo(() => {
-    const labels: Record<string, string> = {
-      findings: 'Findings',
-      impression: 'Impression',
-      comparison: 'Comparison',
-      technique: 'Technique',
-      clinicalIndication: 'Clinical Indication',
-    };
-    return Object.entries(fieldOrigin)
-      .filter(([, origin]) => origin === 'ai-unreviewed')
-      .map(([key]) => labels[key] || key);
-  }, [fieldOrigin]);
-
   const handleRequestBottomSubmit = async () => {
     if (isSubmitting) return;
-    if (missingRequiredFields.length > 0 || unreviewedAiSections.length > 0) {
+
+    const unresolved = Array.from(new Set(unresolvedPlaceholders(doc)));
+    if (unresolved.length > 0) {
+      setUnresolvedSubmitErrors(unresolved);
+      onNotify(
+        'Resolve template placeholders before submitting',
+        unresolved.join(', '),
+        'warning'
+      );
+      return;
+    }
+
+    const hasContent = docToSections(doc).some((s) => s.text.trim().length > 0);
+    if (!hasContent) {
       setPreviewOpen(true);
       return;
     }
+
     await checkConflictBeforeSubmit();
     setConfirmSubmitOpen(true);
   };
@@ -591,42 +527,51 @@ export const WorkspaceScreen: React.FC<WorkspaceScreenProps> = ({
     if (!exam || !exam.latestSubmittedReport) return;
     try {
       const latest = exam.latestSubmittedReport;
-      const pdfFields: ReportFields = {
-        findings: latest.content.findings,
-        impression: latest.content.impression,
-        comparison: latest.content.comparison || 'None Available',
-        technique: latest.content.technique,
-        clinicalIndication:
-          latest.content.clinicalIndication || exam.clinicalIndication,
-      };
-      const file = downloadReportPdf(exam, settings, activeTemplate, pdfFields);
+      const file = downloadReportPdf(
+        exam,
+        latest.submitterName,
+        latest.content.doc
+      );
       onNotify('PDF downloaded', file, 'success');
     } catch {
       onNotify('PDF download failed', 'Please retry.', 'error');
     }
-  }, [exam, settings, activeTemplate, onNotify]);
+  }, [exam, onNotify]);
 
   const handleSubmitReportToDb = useCallback(async (): Promise<boolean> => {
     if (!exam || isSubmitting) return false;
+
+    const unresolved = Array.from(new Set(unresolvedPlaceholders(doc)));
+    if (unresolved.length > 0) {
+      setUnresolvedSubmitErrors(unresolved);
+      onNotify(
+        'Resolve template placeholders before submitting',
+        unresolved.join(', '),
+        'warning'
+      );
+      return false;
+    }
+
+    const hasContent = docToSections(doc).some((s) => s.text.trim().length > 0);
+    if (!hasContent) {
+      onNotify(
+        'Report is empty',
+        'Add clinical report text before submitting.',
+        'warning'
+      );
+      return false;
+    }
+
     setIsSubmitting(true);
 
     try {
-      const cleanedFields: ReportFields = {
-        findings: stripAiPrefixPreservingFormatting(fields.findings),
-        impression: stripAiPrefixPreservingFormatting(fields.impression),
-        comparison: stripAiPrefixPreservingFormatting(
-          fields.comparison || 'None Available'
-        ),
-        technique: stripAiPrefixPreservingFormatting(fields.technique),
-        clinicalIndication: stripAiPrefixPreservingFormatting(
-          fields.clinicalIndication || exam.clinicalIndication
-        ),
+      const payload: ReportContent = {
+        format: 'tiptap-v1',
+        templateId: selectedTemplateId,
+        doc,
       };
 
-      const newVersion = await submitExaminationReport(exam.id, {
-        ...cleanedFields,
-        templateId: selectedTemplateId,
-      });
+      const newVersion = await submitExaminationReport(exam.id, payload);
 
       // Only clear local draft after DB submission succeeds
       clearExamDraft(userId, exam.id);
@@ -634,23 +579,18 @@ export const WorkspaceScreen: React.FC<WorkspaceScreenProps> = ({
       const refreshed = await fetchExaminationDetail(exam.id);
       if (refreshed) {
         setExam(refreshed);
-        onExamUpdated(refreshed);
-        hydrateEditorFromRecord(refreshed);
+        parentCallbacksRef.current.onExamUpdated(refreshed);
+        hydrateEditorFromRecord(refreshed, templates);
       } else {
-        setFields(cleanedFields);
-        setFieldOrigin({
-          findings: 'physician-reviewed',
-          impression: 'physician-reviewed',
-          comparison: 'physician-reviewed',
-          technique: 'physician-reviewed',
-          clinicalIndication: 'physician-reviewed',
-        });
+        setEditorInitialDoc(doc);
         setHasLocalDraft(false);
+        setHasEditedDoc(false);
         setDraftSavedAt(null);
         setDraftBaseVersion(newVersion);
         setSaveState('idle');
         setNewerVersionWarning(null);
-        setEditorResetKey((k) => k + 1);
+        setUnresolvedSubmitErrors([]);
+        setEditorResetCount((k) => k + 1);
       }
 
       onNotify(
@@ -659,7 +599,7 @@ export const WorkspaceScreen: React.FC<WorkspaceScreenProps> = ({
         'success'
       );
 
-      await onExamsRefreshNeeded();
+      await parentCallbacksRef.current.onExamsRefreshNeeded();
       return true;
     } catch (err) {
       // Keep local draft intact on failure
@@ -673,15 +613,23 @@ export const WorkspaceScreen: React.FC<WorkspaceScreenProps> = ({
   }, [
     exam,
     isSubmitting,
-    fields,
+    doc,
     selectedTemplateId,
     userId,
     userName,
-    onExamUpdated,
+    templates,
     hydrateEditorFromRecord,
     onNotify,
-    onExamsRefreshNeeded,
   ]);
+
+  const sections = useMemo(() => docToSections(doc), [doc]);
+
+  const drawerTechniqueText = useMemo(() => {
+    const match = sections.find((s) =>
+      s.title.toLowerCase().includes('technique')
+    );
+    return match?.text.trim() || 'Standard imaging protocol.';
+  }, [sections]);
 
   if (loadingExam) {
     return (
@@ -768,14 +716,16 @@ export const WorkspaceScreen: React.FC<WorkspaceScreenProps> = ({
     );
   }
 
-  const readOnlyIndication = fields.clinicalIndication || exam.clinicalIndication;
-  const readOnlyTechnique =
-    fields.technique ||
-    activeTemplate?.normalPresetFields.technique ||
-    'Standard imaging protocol.';
-
   const latestSubmitted = exam.latestSubmittedReport ?? null;
   const nextVersionNumber = (latestSubmitted?.version ?? 0) + 1;
+  const radiologistName =
+    latestSubmitted && !hasLocalDraft && !hasEditedDoc
+      ? latestSubmitted.submitterName
+      : userName;
+  const pendingTemplate = pendingTemplateSwitchId
+    ? templates.find((t) => t.id === pendingTemplateSwitchId) ?? null
+    : null;
+  const editorKey = `${exam.id}-${editorResetCount}`;
 
   const viewerNode = (
     <div className="flex h-full min-h-0 flex-col bg-slate-950">
@@ -816,24 +766,23 @@ export const WorkspaceScreen: React.FC<WorkspaceScreenProps> = ({
   const reportNode = (
     <ReportPane
       exam={exam}
+      radiologistName={radiologistName}
       templates={templates}
-      smartPresets={smartPresets}
-      settings={settings}
+      templatesLoading={templatesLoading}
+      templatesError={templatesError}
       selectedTemplateId={selectedTemplateId}
-      fields={fields}
-      fieldOrigin={fieldOrigin}
-      editorResetKey={editorResetKey}
+      editorInitialDoc={editorInitialDoc}
+      editorKey={editorKey}
       hasLocalDraft={hasLocalDraft}
       saveState={saveState}
       newerVersionWarning={newerVersionWarning}
+      unresolvedBlockList={unresolvedSubmitErrors}
       isSubmitting={isSubmitting}
       isMaximized={isDesktop && maximizedPane === 'report'}
       showMaximizeButton={isDesktop}
       onToggleMaximize={() => handleToggleMaximize('report')}
       onSelectTemplateId={handleSelectTemplateId}
-      onUpdateField={(key, value) => updateField(key, value)}
-      onMarkSectionReviewed={markSectionReviewed}
-      onSaveNewPreset={onSaveNewPreset}
+      onDocChange={handleDocChange}
       onDiscardDraft={handleDiscardDraft}
       onOpenPreview={() => setPreviewOpen(true)}
       onDownloadPdf={handleDownloadLatestPdf}
@@ -972,9 +921,45 @@ export const WorkspaceScreen: React.FC<WorkspaceScreenProps> = ({
       <StudyInfoDrawer
         open={drawerOpen}
         exam={exam}
-        techniqueText={readOnlyTechnique}
-        clinicalIndicationText={readOnlyIndication}
+        techniqueText={drawerTechniqueText}
+        clinicalIndicationText={exam.clinicalIndication}
         onClose={() => setDrawerOpen(false)}
+      />
+
+      {/* Template Switch Confirmation Dialog */}
+      <ConfirmDialog
+        open={Boolean(pendingTemplateSwitchId)}
+        title="Replace current report with selected template?"
+        description="Your document has unsaved or local edits. Switching templates will replace the current report text with the new template."
+        tone="warning"
+        details={
+          pendingTemplate
+            ? [
+                { label: 'New Template', value: pendingTemplate.name },
+                ...(pendingTemplate.description
+                  ? [{ label: 'Description', value: pendingTemplate.description }]
+                  : []),
+              ]
+            : undefined
+        }
+        actions={[
+          {
+            label: 'Cancel',
+            variant: 'secondary',
+            onClick: () => setPendingTemplateSwitchId(null),
+          },
+          {
+            label: 'Switch template',
+            variant: 'danger',
+            onClick: () => {
+              if (pendingTemplateSwitchId) {
+                applyTemplateSwitch(pendingTemplateSwitchId);
+              }
+              setPendingTemplateSwitchId(null);
+            },
+          },
+        ]}
+        onClose={() => setPendingTemplateSwitchId(null)}
       />
 
       {/* Submit Report Confirmation Dialog */}
@@ -1027,14 +1012,11 @@ export const WorkspaceScreen: React.FC<WorkspaceScreenProps> = ({
       <ReportPreviewModal
         open={previewOpen}
         exam={exam}
-        settings={settings}
-        template={activeTemplate}
-        draftFields={fields}
-        fieldOrigin={fieldOrigin}
+        doc={doc}
+        radiologistName={radiologistName}
         isSubmitting={isSubmitting}
         newerVersionWarning={newerVersionWarning}
         onClose={() => setPreviewOpen(false)}
-        onMarkAllReviewed={markAllReviewed}
         onCheckConflictBeforeSubmit={checkConflictBeforeSubmit}
         onSubmitReport={handleSubmitReportToDb}
         onNotify={onNotify}

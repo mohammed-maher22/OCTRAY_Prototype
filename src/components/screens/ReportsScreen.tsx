@@ -1,12 +1,7 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { Download, Eye, FileEdit, Search } from 'lucide-react';
-import {
-  ExaminationRecord,
-  OctraySettings,
-  ReportFields,
-  ReportTemplate,
-  StudyPhase,
-} from '../../types/octray';
+import { docToSections } from '../../lib/reportDoc';
+import { ExaminationRecord, StudyPhase } from '../../types/octray';
 import {
   downloadReportPdf,
   formatClinicalDateTime,
@@ -17,8 +12,6 @@ import { ReportPreviewModal } from './ReportPreviewModal';
 
 interface ReportsScreenProps {
   examinations: ExaminationRecord[];
-  templates: ReportTemplate[];
-  settings: OctraySettings;
   onOpenExamWorkspace: (examId: string) => void;
   onNotify: (
     title: string,
@@ -29,8 +22,6 @@ interface ReportsScreenProps {
 
 export const ReportsScreen: React.FC<ReportsScreenProps> = ({
   examinations,
-  templates,
-  settings,
   onOpenExamWorkspace,
   onNotify,
 }) => {
@@ -66,12 +57,20 @@ export const ReportsScreen: React.FC<ReportsScreenProps> = ({
       .filter((exam) => {
         const submitter =
           exam.latestSubmittedReport?.submitterName || exam.assignedRadiologist;
+        const reportText = exam.latestSubmittedReport
+          ? docToSections(exam.latestSubmittedReport.content.doc)
+              .map((s) => `${s.title} ${s.text}`)
+              .join(' ')
+              .toLowerCase()
+          : '';
+
         if (
           q &&
           !exam.patientName.toLowerCase().includes(q) &&
           !exam.patientId.toLowerCase().includes(q) &&
           !exam.examinationType.toLowerCase().includes(q) &&
-          !submitter.toLowerCase().includes(q)
+          !submitter.toLowerCase().includes(q) &&
+          !reportText.includes(q)
         ) {
           return false;
         }
@@ -112,20 +111,12 @@ export const ReportsScreen: React.FC<ReportsScreenProps> = ({
       return;
     }
 
-    const tpl = templates.find(
-      (t) => t.id === (submitted.content.templateId || exam.templateId)
-    );
-    const pdfFields: ReportFields = {
-      findings: submitted.content.findings,
-      impression: submitted.content.impression,
-      comparison: submitted.content.comparison || 'None Available',
-      technique: submitted.content.technique,
-      clinicalIndication:
-        submitted.content.clinicalIndication || exam.clinicalIndication,
-    };
-
     try {
-      const file = downloadReportPdf(exam, settings, tpl, pdfFields);
+      const file = downloadReportPdf(
+        exam,
+        submitted.submitterName,
+        submitted.content.doc
+      );
       onNotify('PDF downloaded', file, 'success');
     } catch {
       onNotify('PDF generation failed', 'Please retry.', 'error');
@@ -180,7 +171,7 @@ export const ReportsScreen: React.FC<ReportsScreenProps> = ({
             type="text"
             value={search}
             onChange={(e) => setSearch(e.target.value)}
-            placeholder="Search by patient ID, patient name, exam type, or radiologist..."
+            placeholder="Search by patient ID, patient name, exam type, radiologist, or report text..."
             className="w-full rounded-lg border border-[#DCE2EA] bg-[#F8FAFC] pl-9 pr-3 py-2 text-sm text-[#17212D] placeholder:text-[#94A3B8] focus:border-[#0F766E] focus:bg-white focus:outline-none"
           />
         </div>
@@ -353,31 +344,8 @@ export const ReportsScreen: React.FC<ReportsScreenProps> = ({
         <ReportPreviewModal
           open={Boolean(previewExam)}
           exam={previewExam}
-          settings={settings}
-          template={templates.find(
-            (t) =>
-              t.id ===
-              (previewExam.latestSubmittedReport?.content.templateId ||
-                previewExam.templateId)
-          )}
-          draftFields={{
-            findings: previewExam.latestSubmittedReport.content.findings,
-            impression: previewExam.latestSubmittedReport.content.impression,
-            comparison:
-              previewExam.latestSubmittedReport.content.comparison ||
-              'None Available',
-            technique: previewExam.latestSubmittedReport.content.technique,
-            clinicalIndication:
-              previewExam.latestSubmittedReport.content.clinicalIndication ||
-              previewExam.clinicalIndication,
-          }}
-          fieldOrigin={{
-            findings: 'physician-reviewed',
-            impression: 'physician-reviewed',
-            comparison: 'physician-reviewed',
-            technique: 'physician-reviewed',
-            clinicalIndication: 'physician-reviewed',
-          }}
+          doc={previewExam.latestSubmittedReport.content.doc}
+          radiologistName={previewExam.latestSubmittedReport.submitterName}
           readOnlyPreview={true}
           onClose={() => setPreviewExamId(null)}
           onNotify={onNotify}

@@ -4,10 +4,11 @@ import {
   DbStudyFileMeta,
   ExaminationRecord,
   PriorityLevel,
-  ReportFields,
   StudyPhase,
   SubmittedReportRecord,
 } from '../types/octray';
+import type { ReportContent } from '../lib/reportDoc';
+import { normalizeToReportContent } from '../lib/legacyReport';
 import { MAX_STUDY_UPLOAD_BYTES } from './studyUploadConverter';
 
 export const STUDY_BUCKET = 'studies';
@@ -109,37 +110,6 @@ function normalizePatient(
   return Array.isArray(raw) ? raw[0] ?? null : raw;
 }
 
-export function extractReportContentFields(
-  rawContent: unknown,
-  fallbackIndication: string
-): ReportFields & { templateId?: string } {
-  if (rawContent && typeof rawContent === 'object') {
-    const rec = rawContent as Record<string, unknown>;
-    return {
-      findings: typeof rec.findings === 'string' ? rec.findings : '',
-      impression: typeof rec.impression === 'string' ? rec.impression : '',
-      comparison:
-        typeof rec.comparison === 'string' && rec.comparison.trim()
-          ? rec.comparison
-          : 'None Available',
-      technique: typeof rec.technique === 'string' ? rec.technique : '',
-      clinicalIndication:
-        typeof rec.clinicalIndication === 'string' && rec.clinicalIndication.trim()
-          ? rec.clinicalIndication
-          : fallbackIndication,
-      templateId:
-        typeof rec.templateId === 'string' ? rec.templateId : undefined,
-    };
-  }
-  return {
-    findings: '',
-    impression: '',
-    comparison: 'None Available',
-    technique: '',
-    clinicalIndication: fallbackIndication,
-  };
-}
-
 async function fetchSubmitterNames(
   submitterIds: string[]
 ): Promise<Map<string, string>> {
@@ -179,7 +149,7 @@ function mapExamToRecord(
     return {
       id: rep.id,
       version: rep.version,
-      content: extractReportContentFields(rep.content, row.clinical_indication),
+      content: normalizeToReportContent(rep.content),
       submittedBy: rep.submitted_by,
       submitterName,
       submittedAt: rep.submitted_at,
@@ -196,40 +166,6 @@ function mapExamToRecord(
         sizeBytes: studyFileRow.size_bytes,
       }
     : null;
-
-  const currentFields: ReportFields = latestReport
-    ? {
-        findings: latestReport.content.findings,
-        impression: latestReport.content.impression,
-        comparison: latestReport.content.comparison || 'None Available',
-        technique: latestReport.content.technique,
-        clinicalIndication:
-          latestReport.content.clinicalIndication || row.clinical_indication,
-      }
-    : {
-        findings: '',
-        impression: '',
-        comparison: 'None Available',
-        technique: '',
-        clinicalIndication: row.clinical_indication,
-      };
-
-  const versions = submittedReports.map((rep) => ({
-    versionNumber: rep.version,
-    createdAt: rep.submittedAt,
-    createdBy: rep.submitterName,
-    phase: 'Done' as const,
-    fields: {
-      findings: rep.content.findings,
-      impression: rep.content.impression,
-      comparison: rep.content.comparison || 'None Available',
-      technique: rep.content.technique,
-      clinicalIndication:
-        rep.content.clinicalIndication || row.clinical_indication,
-    },
-    approvedAt: rep.submittedAt,
-    approvedBy: rep.submitterName,
-  }));
 
   return {
     id: row.id,
@@ -256,24 +192,7 @@ function mapExamToRecord(
     studyFile,
     latestSubmittedReport: latestReport,
     submittedReports,
-    templateId:
-      latestReport?.content.templateId || 'tpl-standard-structured',
-    currentFields,
-    fieldOrigin: latestReport
-      ? {
-          findings: 'physician-reviewed',
-          impression: 'physician-reviewed',
-          comparison: 'physician-reviewed',
-          technique: 'physician-reviewed',
-          clinicalIndication: 'physician-reviewed',
-        }
-      : {
-          comparison: 'manual',
-          clinicalIndication: 'manual',
-        },
     lastSavedAt: latestReport?.submittedAt ?? row.created_at,
-    versions,
-    activeVersionNumber: latestReport?.version ?? 0,
   };
 }
 
@@ -654,7 +573,7 @@ export async function deleteExaminationAndStudyFiles(
 
 export async function submitExaminationReport(
   examId: string,
-  content: Record<string, unknown>
+  content: ReportContent
 ): Promise<number> {
   const { data, error } = await supabase.rpc('submit_report', {
     p_exam_id: examId,

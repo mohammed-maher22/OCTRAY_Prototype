@@ -1,3 +1,5 @@
+import type { ReportContent } from '../lib/reportDoc';
+
 export type StudyPhase = 'Requested' | 'In Progress' | 'Done';
 
 export type PriorityLevel = 'STAT' | 'Urgent' | 'Routine';
@@ -5,39 +7,6 @@ export type PriorityLevel = 'STAT' | 'Urgent' | 'Routine';
 export type ModalityType = 'CT' | 'MRI' | 'XR' | 'US';
 
 export type ExaminationType = 'CT Abdomen Pelvis';
-
-export type ReportSectionKey =
-  | 'findings'
-  | 'impression'
-  | 'comparison'
-  | 'technique'
-  | 'clinicalIndication';
-
-export interface ReportFields {
-  findings: string;
-  impression: string;
-  comparison: string;
-  technique: string;
-  clinicalIndication: string;
-}
-
-export type FieldOriginStatus =
-  | 'ai-unreviewed'
-  | 'physician-reviewed'
-  | 'manual';
-
-export type AiFieldOrigin = Partial<Record<ReportSectionKey, FieldOriginStatus>>;
-
-export interface ReportVersion {
-  versionNumber: number;
-  createdAt: string;
-  createdBy: string;
-  phase: StudyPhase;
-  fields: ReportFields;
-  approvedAt?: string;
-  approvedBy?: string;
-  note?: string;
-}
 
 export interface DbStudyFileMeta {
   id: string;
@@ -49,7 +18,7 @@ export interface DbStudyFileMeta {
 export interface SubmittedReportRecord {
   id: string;
   version: number;
-  content: ReportFields & { templateId?: string };
+  content: ReportContent;
   submittedBy: string | null;
   submitterName: string;
   submittedAt: string;
@@ -80,44 +49,7 @@ export interface ExaminationRecord {
   studyFile?: DbStudyFileMeta | null;
   latestSubmittedReport?: SubmittedReportRecord | null;
   submittedReports?: SubmittedReportRecord[];
-  templateId: string;
-  currentFields: ReportFields;
-  fieldOrigin: AiFieldOrigin;
   lastSavedAt: string;
-  versions: ReportVersion[];
-  activeVersionNumber: number;
-}
-
-export interface ReportTemplateSection {
-  key: ReportSectionKey;
-  label: string;
-  required: boolean;
-  enabled: boolean;
-  placeholder: string;
-}
-
-export interface ReportTemplate {
-  id: string;
-  name: string;
-  modality: ModalityType | 'All';
-  examinationType: ExaminationType | 'All';
-  isDefault: boolean;
-  normalPresetFields: Partial<ReportFields>;
-  sections: ReportTemplateSection[];
-  updatedAt: string;
-}
-
-export type SmartPresetCategory =
-  | 'Normal Findings'
-  | 'Normal Impression'
-  | 'Common Phrases';
-
-export interface SmartPreset {
-  id: string;
-  name: string;
-  category: SmartPresetCategory;
-  content: string;
-  createdAt: string;
 }
 
 export interface OctraySettings {
@@ -130,9 +62,7 @@ export interface OctraySettings {
   departmentName: string;
   workstationId: string;
   signatureLine: string;
-  defaultTemplateId: string;
   includeComparisonHeader: boolean;
-  showAiAttributionBanner: boolean;
   autosaveEnabled: boolean;
   notificationsEnabled: boolean;
   compactTableRows: boolean;

@@ -6,8 +6,6 @@ import {
   ExaminationRecord,
   OctraySettings,
   PrimaryScreen,
-  ReportTemplate,
-  SmartPreset,
   ToastMessage,
 } from './types/octray';
 import {
@@ -150,29 +148,22 @@ export default function App() {
   const [examsLoading, setExamsLoading] = useState<boolean>(false);
   const [examsError, setExamsError] = useState<string | null>(null);
 
-  const [templates, setTemplates] = useState<ReportTemplate[]>(
-    initialPrefs.templates
-  );
-  const [smartPresets, setSmartPresets] = useState<SmartPreset[]>(
-    initialPrefs.smartPresets
-  );
   const [settings, setSettings] = useState<OctraySettings>(initialPrefs.settings);
   const [notifications, setNotifications] = useState<AppNotification[]>([]);
 
   const [activeScreen, setActiveScreen] = useState<PrimaryScreen>('worklist');
   const [activeExamId, setActiveExamId] = useState<string | null>(null);
   const [sidebarCollapsed, setSidebarCollapsed] = useState<boolean>(false);
+  const [templatesRevision, setTemplatesRevision] = useState<number>(0);
   const [resetConfirmOpen, setResetConfirmOpen] = useState<boolean>(false);
   const [toasts, setToasts] = useState<ToastMessage[]>([]);
 
-  // Persist workstation preferences (templates, smart presets, settings)
+  // Persist workstation preferences
   useEffect(() => {
     saveOctrayPreferences({
-      templates,
-      smartPresets,
       settings,
     });
-  }, [templates, smartPresets, settings]);
+  }, [settings]);
 
   const rejectSession = useCallback(async (banner: AuthBanner) => {
     try {
@@ -626,55 +617,6 @@ export default function App() {
     [profile?.id, activeExamId, activeScreen, refreshExaminations, notify]
   );
 
-  const handleSaveTemplate = useCallback((template: ReportTemplate) => {
-    setTemplates((prev) => {
-      const exists = prev.some((t) => t.id === template.id);
-      if (exists) {
-        return prev.map((t) => (t.id === template.id ? template : t));
-      }
-      return [...prev, template];
-    });
-  }, []);
-
-  const handleDeleteTemplate = useCallback(
-    (templateId: string) => {
-      setTemplates((prev) => {
-        const target = prev.find((t) => t.id === templateId);
-        if (!target) return prev;
-        if (
-          prev.length <= 1 ||
-          (target.isDefault && prev.filter((t) => t.isDefault).length <= 1)
-        ) {
-          return prev;
-        }
-        const remaining = prev.filter((t) => t.id !== templateId);
-        const fallbackId = remaining[0]?.id ?? 'tpl-standard-structured';
-        if (settings.defaultTemplateId === templateId) {
-          setSettings((s) => ({ ...s, defaultTemplateId: fallbackId }));
-        }
-        return remaining;
-      });
-    },
-    [settings.defaultTemplateId]
-  );
-
-  const handleSaveNewPreset = useCallback(
-    (presetInput: Omit<SmartPreset, 'id' | 'createdAt'>) => {
-      const created: SmartPreset = {
-        ...presetInput,
-        id: `preset-${Date.now()}`,
-        createdAt: new Date().toISOString(),
-      };
-      setSmartPresets((prev) => [created, ...prev]);
-      notify(
-        'Preset saved',
-        `"${created.name}" added to ${created.category}.`,
-        'success'
-      );
-    },
-    [notify]
-  );
-
   const handleMarkAllNotificationsRead = useCallback(() => {
     setNotifications((prev) => prev.map((n) => ({ ...n, read: true })));
   }, []);
@@ -682,13 +624,11 @@ export default function App() {
   const handleResetPreferences = useCallback(() => {
     clearOctrayPreferences();
     const fresh = getDefaultOctrayPreferences();
-    setTemplates(fresh.templates);
-    setSmartPresets(fresh.smartPresets);
     setSettings(fresh.settings);
     setResetConfirmOpen(false);
     notify(
       'Preferences reset',
-      'Local templates, smart presets, and workstation settings restored to defaults.',
+      'Local workstation settings restored to defaults.',
       'info'
     );
   }, [notify]);
@@ -771,13 +711,10 @@ export default function App() {
               examId={activeExamId}
               userId={profile.id}
               userName={profile.full_name}
-              templates={templates}
-              smartPresets={smartPresets}
-              settings={effectiveSettings}
+              templatesRevision={templatesRevision}
               onBackToWorklist={handleBackToWorklist}
               onExamUpdated={handleUpdateExamInState}
               onExamsRefreshNeeded={() => refreshExaminations(false)}
-              onSaveNewPreset={handleSaveNewPreset}
               onNotify={notify}
             />
           )}
@@ -785,8 +722,6 @@ export default function App() {
           {activeScreen === 'reports' && (
             <ReportsScreen
               examinations={examinations}
-              templates={templates}
-              settings={effectiveSettings}
               onOpenExamWorkspace={handleOpenExam}
               onNotify={notify}
             />
@@ -794,10 +729,7 @@ export default function App() {
 
           {activeScreen === 'templates' && (
             <TemplatesScreen
-              templates={templates}
-              onSaveTemplate={handleSaveTemplate}
-              onDeleteTemplate={handleDeleteTemplate}
-              onNotify={notify}
+              onChanged={() => setTemplatesRevision((n) => n + 1)}
             />
           )}
 
@@ -808,7 +740,6 @@ export default function App() {
           {activeScreen === 'settings' && (
             <SettingsScreen
               settings={effectiveSettings}
-              templates={templates}
               profile={profile}
               organization={organization}
               onSaveSettings={setSettings}
@@ -824,7 +755,7 @@ export default function App() {
       <ConfirmDialog
         open={resetConfirmOpen}
         title="Reset local workstation preferences?"
-        description="This restores report templates, smart presets, and workstation preferences to defaults on this device. Database examinations and submitted reports are not affected."
+        description="This restores workstation preferences to defaults on this device. Database examinations and submitted reports are not affected."
         tone="warning"
         actions={[
           {

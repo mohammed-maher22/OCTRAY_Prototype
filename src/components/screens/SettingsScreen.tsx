@@ -1,12 +1,11 @@
 import React, { useEffect, useState } from 'react';
 import { RotateCcw, Save, SlidersHorizontal, Stethoscope } from 'lucide-react';
-import { OctraySettings, ReportTemplate } from '../../types/octray';
+import { OctraySettings } from '../../types/octray';
 import { Organization, UserProfile } from '../../lib/supabase';
 import { DoctorsPanel } from '../settings/DoctorsPanel';
 
 interface SettingsScreenProps {
   settings: OctraySettings;
-  templates: ReportTemplate[];
   profile: UserProfile;
   organization: Organization;
   onSaveSettings: (next: OctraySettings) => void;
@@ -22,7 +21,6 @@ type SettingsTab = 'general' | 'doctors';
 
 export const SettingsScreen: React.FC<SettingsScreenProps> = ({
   settings,
-  templates,
   profile,
   organization,
   onSaveSettings,
@@ -213,24 +211,7 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
             Reporting & Workspace Preferences
           </h2>
 
-          <div>
-            <label className="block text-xs font-medium text-[#17212D] mb-1">
-              Default report template
-            </label>
-            <select
-              value={form.defaultTemplateId}
-              onChange={(e) => setForm({ ...form, defaultTemplateId: e.target.value })}
-              className="w-full max-w-md rounded-lg border border-[#DCE2EA] px-3 py-2 text-sm text-[#17212D] focus:border-[#0F766E] focus:outline-none"
-            >
-              {templates.map((tpl) => (
-                <option key={tpl.id} value={tpl.id}>
-                  {tpl.name}{tpl.isDefault ? ' (Default)' : ''}
-                </option>
-              ))}
-            </select>
-          </div>
-
-          <div className="space-y-3 pt-2">
+          <div className="space-y-3 pt-1">
             <label className="flex items-start gap-3 cursor-pointer">
               <input
                 type="checkbox"
@@ -244,25 +225,6 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
                 </p>
                 <p className="text-xs text-[#64748B]">
                   Saves report edits automatically to local prototype storage during editing.
-                </p>
-              </div>
-            </label>
-
-            <label className="flex items-start gap-3 cursor-pointer">
-              <input
-                type="checkbox"
-                checked={form.showAiAttributionBanner}
-                onChange={(e) =>
-                  setForm({ ...form, showAiAttributionBanner: e.target.checked })
-                }
-                className="mt-0.5 rounded accent-[#0F766E]"
-              />
-              <div>
-                <p className="text-sm font-medium text-[#17212D]">
-                  Display AI draft attribution indicators
-                </p>
-                <p className="text-xs text-[#64748B]">
-                  Clearly labels simulated AI-generated sections until reviewed by the radiologist.
                 </p>
               </div>
             </label>
@@ -307,7 +269,7 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
 
         <div className="flex items-center justify-between gap-4">
           <p className="text-xs text-[#64748B]">
-            Workstation preferences, templates, and smart presets are stored locally in this browser.
+            Workstation preferences are stored locally in this browser.
           </p>
           <button
             type="submit"

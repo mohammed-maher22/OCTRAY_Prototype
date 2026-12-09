@@ -1,5 +1,7 @@
-import React, { useState } from 'react';
+import React, { useMemo, useState } from 'react';
+import type { JSONContent } from '@tiptap/react';
 import {
+  AlertCircle,
   AlertTriangle,
   CheckCircle2,
   Download,
@@ -11,40 +13,32 @@ import {
   Send,
   Sparkles,
 } from 'lucide-react';
-import {
-  AiFieldOrigin,
-  ExaminationRecord,
-  OctraySettings,
-  ReportFields,
-  ReportSectionKey,
-  ReportTemplate,
-  SmartPreset,
-} from '../../types/octray';
+import { ExaminationRecord } from '../../types/octray';
+import type { ReportTemplate } from '../../services/templates';
 import { formatClinicalDateTime } from '../../services/pdfGenerator';
-import { RichReportEditor } from './RichReportEditor';
+import { ReportEditor } from './ReportEditor';
 
 type ReportPaneTab = 'report' | 'ai-analysis';
 
 interface ReportPaneProps {
   exam: ExaminationRecord;
+  radiologistName: string;
   templates: ReportTemplate[];
-  smartPresets: SmartPreset[];
-  settings: OctraySettings;
+  templatesLoading: boolean;
+  templatesError: string | null;
   selectedTemplateId: string;
-  fields: ReportFields;
-  fieldOrigin: AiFieldOrigin;
-  editorResetKey: number;
+  editorInitialDoc: JSONContent;
+  editorKey: string;
   hasLocalDraft: boolean;
   saveState: 'idle' | 'unsaved' | 'saving' | 'saved';
   newerVersionWarning: string | null;
+  unresolvedBlockList: string[];
   isSubmitting: boolean;
   isMaximized?: boolean;
   showMaximizeButton?: boolean;
   onToggleMaximize?: () => void;
   onSelectTemplateId: (templateId: string) => void;
-  onUpdateField: (key: ReportSectionKey, value: string) => void;
-  onMarkSectionReviewed: (key: ReportSectionKey) => void;
-  onSaveNewPreset: (preset: Omit<SmartPreset, 'id' | 'createdAt'>) => void;
+  onDocChange: (doc: JSONContent) => void;
   onDiscardDraft: () => void;
   onOpenPreview: () => void;
   onDownloadPdf: () => void;
@@ -53,24 +47,23 @@ interface ReportPaneProps {
 
 export const ReportPane: React.FC<ReportPaneProps> = ({
   exam,
+  radiologistName,
   templates,
-  smartPresets,
-  settings,
+  templatesLoading,
+  templatesError,
   selectedTemplateId,
-  fields,
-  fieldOrigin,
-  editorResetKey,
+  editorInitialDoc,
+  editorKey,
   hasLocalDraft,
   saveState,
   newerVersionWarning,
+  unresolvedBlockList,
   isSubmitting,
   isMaximized = false,
   showMaximizeButton = false,
   onToggleMaximize,
   onSelectTemplateId,
-  onUpdateField,
-  onMarkSectionReviewed,
-  onSaveNewPreset,
+  onDocChange,
   onDiscardDraft,
   onOpenPreview,
   onDownloadPdf,
@@ -80,6 +73,23 @@ export const ReportPane: React.FC<ReportPaneProps> = ({
 
   const latestSubmitted = exam.latestSubmittedReport ?? null;
   const nextVersionNumber = (latestSubmitted?.version ?? 0) + 1;
+
+  const activeTemplate = useMemo(
+    () => templates.find((t) => t.id === selectedTemplateId) ?? null,
+    [templates, selectedTemplateId]
+  );
+
+  const templateExists = Boolean(activeTemplate);
+  const isTemplateUnavailable =
+    !templatesLoading &&
+    !templatesError &&
+    !templateExists &&
+    (Boolean(selectedTemplateId) || hasLocalDraft || Boolean(latestSubmitted));
+  const selectValue = templateExists
+    ? selectedTemplateId
+    : isTemplateUnavailable
+    ? selectedTemplateId || '__unavailable__'
+    : '';
 
   return (
     <div className="flex h-full min-h-0 flex-col bg-white">
@@ -94,16 +104,44 @@ export const ReportPane: React.FC<ReportPaneProps> = ({
           </label>
           <select
             id="workspace-template-select"
-            value={selectedTemplateId}
+            value={selectValue}
             onChange={(e) => onSelectTemplateId(e.target.value)}
+            disabled={
+              templatesLoading ||
+              (templates.length === 0 && !isTemplateUnavailable)
+            }
+            title={
+              activeTemplate?.description ||
+              (isTemplateUnavailable ? 'Template no longer available' : undefined) ||
+              templatesError ||
+              undefined
+            }
             aria-label="Select report template"
-            className="min-w-0 max-w-[260px] flex-1 truncate rounded-md border border-[#DCE2EA] bg-white px-2.5 py-1 text-xs font-medium text-[#0F766E] focus:border-[#0F766E] focus:outline-none"
+            className="min-w-0 max-w-[340px] flex-1 truncate rounded-md border border-[#DCE2EA] bg-white px-2.5 py-1 text-xs font-medium text-[#0F766E] focus:border-[#0F766E] focus:outline-none disabled:bg-[#F1F5F9] disabled:text-[#64748B]"
           >
-            {templates.map((tpl) => (
-              <option key={tpl.id} value={tpl.id}>
-                {tpl.name}
+            {templatesLoading && templates.length === 0 ? (
+              <option value="">Loading templates...</option>
+            ) : templates.length === 0 && !isTemplateUnavailable ? (
+              <option value="">
+                {templatesError ? 'Unable to load templates' : 'No templates available'}
               </option>
-            ))}
+            ) : (
+              <>
+                {isTemplateUnavailable && (
+                  <option
+                    value={selectedTemplateId || '__unavailable__'}
+                    disabled
+                  >
+                    Template no longer available
+                  </option>
+                )}
+                {templates.map((tpl) => (
+                  <option key={tpl.id} value={tpl.id} title={tpl.description}>
+                    {tpl.description ? `${tpl.name} — ${tpl.description}` : tpl.name}
+                  </option>
+                ))}
+              </>
+            )}
           </select>
         </div>
 
@@ -173,85 +211,91 @@ export const ReportPane: React.FC<ReportPaneProps> = ({
         </button>
       </div>
 
-      {/* Independent Scrollable Body (Both tabs kept mounted so switching never loses editor state) */}
-      <div className="flex-1 min-h-0 overflow-y-auto clinical-scroll">
-        {/* Tab 1: Structured Report Editor */}
+      {/* Tab Content Area (Both tabs kept mounted so switching never loses editor state) */}
+      <div className="flex flex-1 min-h-0 flex-col overflow-hidden">
+        {/* Tab 1: Read-Only DB Header + Warnings + Single Tiptap ReportEditor */}
         <div
           role="tabpanel"
           aria-hidden={activeTab !== 'report'}
-          className={activeTab === 'report' ? 'flex flex-col' : 'hidden'}
+          className={
+            activeTab === 'report'
+              ? 'flex flex-1 min-h-0 flex-col overflow-hidden'
+              : 'hidden'
+          }
         >
+          {/* Read-only DB Header (outside editable document) */}
+          <div className="border-b border-[#DCE2EA] bg-[#F8FAFC] px-4 py-2.5 shrink-0">
+            <div className="grid grid-cols-2 sm:grid-cols-5 gap-x-4 gap-y-1.5 text-xs">
+              <div className="min-w-0">
+                <span className="block text-[10px] font-semibold uppercase tracking-wide text-[#64748B]">
+                  Patient Name
+                </span>
+                <span className="block truncate font-semibold text-[#17212D]">
+                  {exam.patientName}
+                </span>
+              </div>
+              <div className="min-w-0">
+                <span className="block text-[10px] font-semibold uppercase tracking-wide text-[#64748B]">
+                  Patient ID
+                </span>
+                <span className="block truncate font-mono font-medium text-[#17212D] tabular-nums">
+                  {exam.patientId}
+                </span>
+              </div>
+              <div className="min-w-0">
+                <span className="block text-[10px] font-semibold uppercase tracking-wide text-[#64748B]">
+                  Age
+                </span>
+                <span className="block font-medium text-[#17212D] tabular-nums">
+                  {exam.age}Y
+                </span>
+              </div>
+              <div className="min-w-0">
+                <span className="block text-[10px] font-semibold uppercase tracking-wide text-[#64748B]">
+                  Sex
+                </span>
+                <span className="block font-medium text-[#17212D]">
+                  {exam.sex}
+                </span>
+              </div>
+              <div className="col-span-2 sm:col-span-1 min-w-0">
+                <span className="block text-[10px] font-semibold uppercase tracking-wide text-[#64748B]">
+                  Radiologist
+                </span>
+                <span className="block truncate font-medium text-[#17212D]">
+                  {radiologistName}
+                </span>
+              </div>
+            </div>
+          </div>
+
           {newerVersionWarning && (
-            <div className="flex items-center gap-2 border-b border-[#FDE68A] bg-[#FFFBEB] px-4 py-2 text-xs text-[#B45309]">
+            <div className="flex items-center gap-2 border-b border-[#FDE68A] bg-[#FFFBEB] px-4 py-2 text-xs text-[#B45309] shrink-0">
               <AlertTriangle className="w-4 h-4 shrink-0" aria-hidden="true" />
               <span>{newerVersionWarning}</span>
             </div>
           )}
 
-          <div className="p-4 space-y-4">
-            <RichReportEditor
-              key={`${exam.id}-findings-${editorResetKey}`}
-              id="field-findings"
-              label="Findings"
-              value={fields.findings}
-              placeholder="Systematic anatomical observations. All AI-generated content requires review."
-              readOnly={false}
-              origin={fieldOrigin.findings}
-              showAiBanner={settings.showAiAttributionBanner}
-              presets={smartPresets}
-              allowedPresetCategories={['Normal Findings', 'Common Phrases']}
-              defaultSaveCategory="Normal Findings"
-              minRows={6}
-              onChange={(html) => onUpdateField('findings', html)}
-              onMarkReviewed={() => onMarkSectionReviewed('findings')}
-              onSaveNewPreset={onSaveNewPreset}
-            />
-
-            <RichReportEditor
-              key={`${exam.id}-impression-${editorResetKey}`}
-              id="field-impression"
-              label="Impression"
-              value={fields.impression}
-              placeholder="Concise numbered summary of key imaging observations."
-              readOnly={false}
-              origin={fieldOrigin.impression}
-              showAiBanner={settings.showAiAttributionBanner}
-              presets={smartPresets}
-              allowedPresetCategories={['Normal Impression', 'Common Phrases']}
-              defaultSaveCategory="Normal Impression"
-              minRows={4}
-              onChange={(html) => onUpdateField('impression', html)}
-              onMarkReviewed={() => onMarkSectionReviewed('impression')}
-              onSaveNewPreset={onSaveNewPreset}
-            />
-
-            <div className="space-y-1.5">
-              <div className="flex items-center justify-between gap-2">
-                <label
-                  htmlFor="field-comparison"
-                  className="text-xs font-semibold text-[#17212D]"
-                >
-                  Comparison
-                  <span className="ml-1 text-[#B91C1C]" aria-label="required">
-                    *
-                  </span>
-                </label>
-                {fieldOrigin.comparison === 'physician-reviewed' && (
-                  <span className="inline-flex items-center gap-1 text-[11px] font-medium text-[#15803D]">
-                    <CheckCircle2 className="w-3 h-3" aria-hidden="true" />
-                    <span>Reviewed</span>
-                  </span>
-                )}
+          {unresolvedBlockList.length > 0 && (
+            <div className="flex items-start gap-2 border-b border-[#FECACA] bg-[#FEF2F2] px-4 py-2 text-xs text-[#B91C1C] shrink-0">
+              <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" aria-hidden="true" />
+              <div className="min-w-0">
+                <span className="font-semibold">
+                  Submission blocked — resolve template placeholders first:
+                </span>{' '}
+                <span className="font-mono break-words">
+                  {unresolvedBlockList.join(', ')}
+                </span>
               </div>
-              <textarea
-                id="field-comparison"
-                value={fields.comparison}
-                onChange={(e) => onUpdateField('comparison', e.target.value)}
-                placeholder="Prior relevant imaging studies and dates, or None Available."
-                rows={2}
-                className="w-full rounded-lg border border-[#DCE2EA] bg-white px-3 py-2 text-[13.5px] leading-relaxed text-[#17212D] transition-colors focus:border-[#0F766E] focus:outline-none"
-              />
             </div>
+          )}
+
+          <div className="flex-1 min-h-0 flex flex-col overflow-hidden">
+            <ReportEditor
+              key={editorKey}
+              initialDoc={editorInitialDoc}
+              onChange={onDocChange}
+            />
           </div>
         </div>
 
@@ -261,7 +305,7 @@ export const ReportPane: React.FC<ReportPaneProps> = ({
           aria-hidden={activeTab !== 'ai-analysis'}
           className={
             activeTab === 'ai-analysis'
-              ? 'flex min-h-full items-center justify-center p-6 text-center'
+              ? 'flex flex-1 min-h-0 overflow-y-auto clinical-scroll items-center justify-center p-6 text-center'
               : 'hidden'
           }
         >

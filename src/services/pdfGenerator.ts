@@ -1,28 +1,25 @@
 import { jsPDF } from 'jspdf';
-import {
-  ExaminationRecord,
-  OctraySettings,
-  ReportFields,
-  ReportSectionKey,
-  ReportTemplate,
-} from '../types/octray';
-import { InlineRun, parseRichBlocks } from '../utils/richText';
+import type { JSONContent } from '@tiptap/react';
+import { docToSections } from '../lib/reportDoc';
+import { ExaminationRecord } from '../types/octray';
 
 export interface StructuredReportData {
   patientName: string;
   patientId: string;
   dob: string;
+  age: number;
+  sex: ExaminationRecord['sex'];
   ageSex: string;
   accessionNumber: string;
   examinationType: string;
   modality: string;
   examDateFormatted: string;
   examDateCompact: string;
-  assignedRadiologist: string;
+  radiologistName: string;
   sections: Array<{
-    key: ReportSectionKey;
-    label: string;
-    content: string;
+    title: string;
+    level: number;
+    text: string;
   }>;
 }
 
@@ -80,118 +77,28 @@ export function formatReportingDuration(
 
 export function buildStructuredReportData(
   exam: ExaminationRecord,
-  _settings: OctraySettings,
-  _template?: ReportTemplate,
-  fieldsOverride?: ReportFields
+  radiologistName: string,
+  doc: JSONContent
 ): StructuredReportData {
-  const fields = fieldsOverride ?? exam.currentFields;
-
-  // Fixed clinical report order independent of Templates section reordering
-  const fixedOrder: Array<{ key: ReportSectionKey; label: string }> = [
-    { key: 'findings', label: 'Findings' },
-    { key: 'impression', label: 'Impression' },
-    { key: 'comparison', label: 'Comparison' },
-    { key: 'technique', label: 'Technique' },
-    { key: 'clinicalIndication', label: 'Clinical Indication' },
-  ];
-
-  const sections = fixedOrder.map((s) => {
-    const rawVal =
-      s.key === 'technique'
-        ? fields.technique || exam.currentFields.technique
-        : s.key === 'clinicalIndication'
-        ? fields.clinicalIndication || exam.clinicalIndication
-        : fields[s.key] || '';
-    return {
-      key: s.key,
-      label: s.label,
-      content: rawVal.trim(),
-    };
-  });
-
   return {
     patientName: exam.patientName,
     patientId: exam.patientId,
     dob: exam.dob,
+    age: exam.age,
+    sex: exam.sex,
     ageSex: `${exam.age}Y / ${exam.sex}`,
     accessionNumber: exam.accessionNumber,
     examinationType: exam.examinationType,
     modality: exam.modality,
     examDateFormatted: formatClinicalDateTime(exam.examDateTime),
     examDateCompact: formatCompactYmd(exam.examDateTime),
-    assignedRadiologist: exam.assignedRadiologist,
-    sections,
+    radiologistName,
+    sections: docToSections(doc),
   };
-}
-
-interface StyledSegment {
-  text: string;
-  bold: boolean;
-  italic: boolean;
-}
-
-function wrapStyledRuns(
-  doc: jsPDF,
-  runs: InlineRun[],
-  maxWidth: number
-): StyledSegment[][] {
-  // Tokenize runs into words + spaces preserving bold/italic flags
-  const tokens: StyledSegment[] = [];
-  for (const run of runs) {
-    const parts = run.text.split(/(\s+)/);
-    for (const part of parts) {
-      if (part) {
-        tokens.push({ text: part, bold: run.bold, italic: run.italic });
-      }
-    }
-  }
-
-  const lines: StyledSegment[][] = [];
-  let currentLine: StyledSegment[] = [];
-  let currentWidth = 0;
-
-  const setFontFor = (seg: StyledSegment) => {
-    const style =
-      seg.bold && seg.italic
-        ? 'bolditalic'
-        : seg.bold
-        ? 'bold'
-        : seg.italic
-        ? 'italic'
-        : 'normal';
-    doc.setFont('helvetica', style);
-  };
-
-  for (const token of tokens) {
-    setFontFor(token);
-    const w = doc.getTextWidth(token.text);
-
-    // Trim leading whitespace on a fresh line
-    if (currentLine.length === 0 && /^\s+$/.test(token.text)) {
-      continue;
-    }
-
-    if (currentWidth + w > maxWidth && currentLine.length > 0) {
-      lines.push(currentLine);
-      currentLine = [];
-      currentWidth = 0;
-      if (/^\s+$/.test(token.text)) {
-        continue;
-      }
-    }
-
-    currentLine.push(token);
-    currentWidth += w;
-  }
-
-  if (currentLine.length > 0) {
-    lines.push(currentLine);
-  }
-  return lines;
 }
 
 function createReportPdfDocument(report: StructuredReportData): jsPDF {
-  const doc = new jsPDF({
+  const pdf = new jsPDF({
     orientation: 'portrait',
     unit: 'mm',
     format: 'a4',
@@ -209,56 +116,56 @@ function createReportPdfDocument(report: StructuredReportData): jsPDF {
 
   const drawPageChrome = (isContinuation: boolean) => {
     if (isContinuation) {
-      doc.setFont('helvetica', 'bold');
-      doc.setFontSize(8.5);
-      doc.setTextColor(23, 33, 45);
-      doc.text('OCTRAY', marginX, 12);
-      doc.setFont('helvetica', 'normal');
-      doc.setTextColor(100, 116, 139);
-      doc.text(
+      pdf.setFont('helvetica', 'bold');
+      pdf.setFontSize(8.5);
+      pdf.setTextColor(23, 33, 45);
+      pdf.text('OCTRAY', marginX, 12);
+      pdf.setFont('helvetica', 'normal');
+      pdf.setTextColor(100, 116, 139);
+      pdf.text(
         `Patient: ${report.patientName} (${report.patientId})  ·  Acc: ${report.accessionNumber}`,
         pageWidth - marginX,
         12,
         { align: 'right' }
       );
-      doc.setDrawColor(220, 226, 234);
-      doc.setLineWidth(0.3);
-      doc.line(marginX, 14.5, pageWidth - marginX, 14.5);
+      pdf.setDrawColor(220, 226, 234);
+      pdf.setLineWidth(0.3);
+      pdf.line(marginX, 14.5, pageWidth - marginX, 14.5);
     }
   };
 
   const ensureSpace = (requiredHeightMm: number) => {
     if (y + requiredHeightMm > pageHeight - bottomFooterReserve) {
-      doc.addPage();
+      pdf.addPage();
       y = 21;
       drawPageChrome(true);
     }
   };
 
   // --- Clean OCTRAY Header ---
-  doc.setFillColor(23, 33, 45);
-  doc.rect(marginX, y, 7, 7, 'F');
-  doc.setDrawColor(15, 118, 110);
-  doc.setLineWidth(0.8);
-  doc.line(marginX + 1.5, y + 3.5, marginX + 5.5, y + 3.5);
-  doc.line(marginX + 3.5, y + 1.5, marginX + 3.5, y + 5.5);
+  pdf.setFillColor(23, 33, 45);
+  pdf.rect(marginX, y, 7, 7, 'F');
+  pdf.setDrawColor(15, 118, 110);
+  pdf.setLineWidth(0.8);
+  pdf.line(marginX + 1.5, y + 3.5, marginX + 5.5, y + 3.5);
+  pdf.line(marginX + 3.5, y + 1.5, marginX + 3.5, y + 5.5);
 
-  doc.setFont('helvetica', 'bold');
-  doc.setFontSize(13);
-  doc.setTextColor(23, 33, 45);
-  doc.text('OCTRAY', marginX + 9.5, y + 5.2);
+  pdf.setFont('helvetica', 'bold');
+  pdf.setFontSize(13);
+  pdf.setTextColor(23, 33, 45);
+  pdf.text('OCTRAY', marginX + 9.5, y + 5.2);
 
   y += 11;
-  doc.setDrawColor(23, 33, 45);
-  doc.setLineWidth(0.6);
-  doc.line(marginX, y, pageWidth - marginX, y);
+  pdf.setDrawColor(23, 33, 45);
+  pdf.setLineWidth(0.6);
+  pdf.line(marginX, y, pageWidth - marginX, y);
   y += 6;
 
   // Patient & Study Demographics Box
-  doc.setFillColor(248, 250, 252);
-  doc.setDrawColor(220, 226, 234);
-  doc.setLineWidth(0.3);
-  doc.roundedRect(marginX, y, contentWidth, 27, 1.5, 1.5, 'FD');
+  pdf.setFillColor(248, 250, 252);
+  pdf.setDrawColor(220, 226, 234);
+  pdf.setLineWidth(0.3);
+  pdf.roundedRect(marginX, y, contentWidth, 27, 1.5, 1.5, 'FD');
 
   const colLeftX = marginX + 4;
   const colRightX = marginX + contentWidth / 2 + 4;
@@ -268,131 +175,299 @@ function createReportPdfDocument(report: StructuredReportData): jsPDF {
   const row4Y = y + 24.5;
 
   const drawMetaPair = (x: number, rowY: number, label: string, val: string) => {
-    doc.setFont('helvetica', 'bold');
-    doc.setFontSize(8);
-    doc.setTextColor(100, 116, 139);
-    doc.text(label, x, rowY);
-    doc.setFont('helvetica', 'normal');
-    doc.setFontSize(9);
-    doc.setTextColor(23, 33, 45);
-    doc.text(val, x + 31, rowY);
+    pdf.setFont('helvetica', 'bold');
+    pdf.setFontSize(8);
+    pdf.setTextColor(100, 116, 139);
+    pdf.text(label, x, rowY);
+    pdf.setFont('helvetica', 'normal');
+    pdf.setFontSize(9);
+    pdf.setTextColor(23, 33, 45);
+    pdf.text(val, x + 31, rowY);
   };
 
   drawMetaPair(colLeftX, row1Y, 'Patient Name:', report.patientName);
   drawMetaPair(colLeftX, row2Y, 'Patient ID:', report.patientId);
-  drawMetaPair(colLeftX, row3Y, 'DOB / Age / Sex:', `${report.dob}  (${report.ageSex})`);
+  drawMetaPair(
+    colLeftX,
+    row3Y,
+    'DOB / Age / Sex:',
+    `${report.dob}  (${report.ageSex})`
+  );
 
   drawMetaPair(colRightX, row1Y, 'Examination:', report.examinationType);
   drawMetaPair(colRightX, row2Y, 'Accession No.:', report.accessionNumber);
   drawMetaPair(colRightX, row3Y, 'Exam Date/Time:', report.examDateFormatted);
-  drawMetaPair(colRightX, row4Y, 'Radiologist:', report.assignedRadiologist);
+  drawMetaPair(colRightX, row4Y, 'Radiologist:', report.radiologistName);
 
   y += 34;
 
-  const renderStyledLine = (segments: StyledSegment[], startX: number, lineY: number) => {
-    let cursorX = startX;
-    for (const seg of segments) {
-      const style =
-        seg.bold && seg.italic
-          ? 'bolditalic'
-          : seg.bold
-          ? 'bold'
-          : seg.italic
-          ? 'italic'
-          : 'normal';
-      doc.setFont('helvetica', style);
-      doc.setFontSize(9.5);
-      doc.setTextColor(23, 33, 45);
-      doc.text(seg.text, cursorX, lineY);
-      cursorX += doc.getTextWidth(seg.text);
-    }
+  const lineHeightMm = 4.6;
+  const bulletX = marginX + 1.5;
+  const textIndentX = marginX + 5.5;
+  const indentedWidth = contentWidth - 5.5;
+
+  const ensureBodyLineSpace = () => {
+    ensureSpace(lineHeightMm + 2);
+    pdf.setFontSize(9.5);
+    pdf.setTextColor(23, 33, 45);
   };
 
-  // --- Structured Sections (Preserving Bold, Italic, Bulleted Lists, Numbered Lists) ---
-  for (const section of report.sections) {
-    const blocks = section.content
-      ? parseRichBlocks(section.content)
-      : [{ type: 'paragraph' as const, runs: [{ text: 'Not specified.', bold: false, italic: false }] }];
+  const wrapWordsWithFirstLineWidth = (
+    text: string,
+    firstLineMaxWidth: number,
+    nextLineMaxWidth: number
+  ): string[] => {
+    const words = text.trim().split(/\s+/).filter(Boolean);
+    if (words.length === 0) return [];
+    const lines: string[] = [];
+    let currentLine = '';
+    let currentLimit = firstLineMaxWidth;
 
-    const lineHeightMm = 4.6;
-    const headingHeightMm = 6;
-    ensureSpace(headingHeightMm + lineHeightMm * 2 + 4);
-
-    doc.setFont('helvetica', 'bold');
-    doc.setFontSize(9.5);
-    doc.setTextColor(15, 118, 110);
-    doc.text(section.label.toUpperCase(), marginX, y);
-    y += 1.8;
-    doc.setDrawColor(220, 226, 234);
-    doc.setLineWidth(0.25);
-    doc.line(marginX, y, pageWidth - marginX, y);
-    y += 4.8;
-
-    doc.setFontSize(9.5);
-
-    for (const block of blocks) {
-      if (block.type === 'paragraph') {
-        if (block.runs.length === 0) {
-          y += 2.2;
-          continue;
-        }
-        const wrapped = wrapStyledRuns(doc, block.runs, contentWidth);
-        for (const lineSegs of wrapped) {
-          ensureSpace(lineHeightMm + 2);
-          renderStyledLine(lineSegs, marginX, y);
-          y += lineHeightMm;
-        }
+    for (const word of words) {
+      const candidate = currentLine ? `${currentLine} ${word}` : word;
+      if (pdf.getTextWidth(candidate) <= currentLimit) {
+        currentLine = candidate;
       } else {
-        const listIndent = 6;
-        const listWidth = contentWidth - listIndent;
-        block.items.forEach((itemRuns, itemIdx) => {
-          const marker = block.type === 'ul' ? '•' : `${itemIdx + 1}.`;
-          const wrapped = wrapStyledRuns(doc, itemRuns, listWidth);
-          if (wrapped.length === 0) {
-            ensureSpace(lineHeightMm + 2);
-            doc.setFont('helvetica', 'normal');
-            doc.setTextColor(23, 33, 45);
-            doc.text(marker, marginX + 1.5, y);
-            y += lineHeightMm;
-          } else {
-            wrapped.forEach((lineSegs, lineIdx) => {
-              ensureSpace(lineHeightMm + 2);
-              if (lineIdx === 0) {
-                doc.setFont('helvetica', 'normal');
-                doc.setFontSize(9.5);
-                doc.setTextColor(23, 33, 45);
-                doc.text(marker, marginX + 1.5, y);
-              }
-              renderStyledLine(lineSegs, marginX + listIndent, y);
-              y += lineHeightMm;
-            });
+        if (currentLine) {
+          lines.push(currentLine);
+          currentLine = word;
+          currentLimit = nextLineMaxWidth;
+        } else {
+          const broken = pdf.splitTextToSize(word, currentLimit) as string[];
+          for (let i = 0; i < broken.length - 1; i++) {
+            lines.push(broken[i]);
+            currentLimit = nextLineMaxWidth;
           }
-        });
-        y += 1.2;
+          currentLine = broken[broken.length - 1] ?? '';
+          currentLimit = nextLineMaxWidth;
+        }
       }
     }
 
-    y += 4.5;
+    if (currentLine) {
+      lines.push(currentLine);
+    }
+    return lines;
+  };
+
+  for (let sIdx = 0; sIdx < report.sections.length; sIdx++) {
+    const section = report.sections[sIdx];
+    const isMajorHeading = section.level <= 2;
+
+    if (sIdx > 0 && isMajorHeading) {
+      y += lineHeightMm;
+    }
+
+    if (section.title) {
+      ensureSpace(isMajorHeading ? 14 : 10);
+
+      if (isMajorHeading) {
+        pdf.setFont('helvetica', 'bold');
+        pdf.setFontSize(9.5);
+        pdf.setTextColor(15, 118, 110);
+        pdf.text(section.title.toUpperCase(), marginX, y);
+        y += 1.8;
+        pdf.setDrawColor(220, 226, 234);
+        pdf.setLineWidth(0.25);
+        pdf.line(marginX, y, pageWidth - marginX, y);
+        y += 4.8;
+      } else {
+        pdf.setFont('helvetica', 'bold');
+        pdf.setFontSize(9.5);
+        pdf.setTextColor(23, 33, 45);
+        pdf.text(section.title, marginX, y);
+        y += 4.8;
+      }
+    }
+
+    if (section.text) {
+      pdf.setFontSize(9.5);
+      pdf.setTextColor(23, 33, 45);
+
+      const paragraphs = section.text.split('\n');
+      for (const para of paragraphs) {
+        if (!para.trim()) {
+          y += lineHeightMm * 0.7;
+          continue;
+        }
+
+        if (para.startsWith('• ')) {
+          const afterBullet = para.slice(2);
+          const labelMatch = afterBullet.match(
+            /^([^\n:.;?!]{1,60}:)(?:\s+(.*)|$)$/
+          );
+
+          if (labelMatch) {
+            const label = labelMatch[1];
+            const rest = labelMatch[2] ?? '';
+
+            pdf.setFont('helvetica', 'bold');
+            pdf.setFontSize(9.5);
+            const labelWidth = pdf.getTextWidth(rest ? `${label} ` : label);
+
+            if (labelWidth <= indentedWidth) {
+              const remainingFirstLine = indentedWidth - labelWidth;
+              pdf.setFont('helvetica', 'normal');
+
+              if (!rest) {
+                ensureBodyLineSpace();
+                pdf.setFont('helvetica', 'normal');
+                pdf.text('•', bulletX, y);
+                pdf.setFont('helvetica', 'bold');
+                pdf.text(label, textIndentX, y);
+                y += lineHeightMm;
+              } else if (remainingFirstLine >= 16) {
+                const restLines = wrapWordsWithFirstLineWidth(
+                  rest,
+                  remainingFirstLine,
+                  indentedWidth
+                );
+                ensureBodyLineSpace();
+                pdf.setFont('helvetica', 'normal');
+                pdf.text('•', bulletX, y);
+                pdf.setFont('helvetica', 'bold');
+                pdf.text(label, textIndentX, y);
+                if (restLines.length > 0) {
+                  pdf.setFont('helvetica', 'normal');
+                  pdf.text(restLines[0], textIndentX + labelWidth, y);
+                }
+                y += lineHeightMm;
+
+                for (let i = 1; i < restLines.length; i++) {
+                  ensureBodyLineSpace();
+                  pdf.setFont('helvetica', 'normal');
+                  pdf.text(restLines[i], textIndentX, y);
+                  y += lineHeightMm;
+                }
+              } else {
+                ensureBodyLineSpace();
+                pdf.setFont('helvetica', 'normal');
+                pdf.text('•', bulletX, y);
+                pdf.setFont('helvetica', 'bold');
+                pdf.text(label, textIndentX, y);
+                y += lineHeightMm;
+
+                pdf.setFont('helvetica', 'normal');
+                const restLines = pdf.splitTextToSize(
+                  rest,
+                  indentedWidth
+                ) as string[];
+                for (const line of restLines) {
+                  ensureBodyLineSpace();
+                  pdf.setFont('helvetica', 'normal');
+                  pdf.text(line, textIndentX, y);
+                  y += lineHeightMm;
+                }
+              }
+            } else {
+              pdf.setFont('helvetica', 'bold');
+              const labelLines = pdf.splitTextToSize(
+                label,
+                indentedWidth
+              ) as string[];
+              for (let i = 0; i < labelLines.length; i++) {
+                ensureBodyLineSpace();
+                if (i === 0) {
+                  pdf.setFont('helvetica', 'normal');
+                  pdf.text('•', bulletX, y);
+                }
+                pdf.setFont('helvetica', 'bold');
+                pdf.text(labelLines[i], textIndentX, y);
+                y += lineHeightMm;
+              }
+              if (rest) {
+                pdf.setFont('helvetica', 'normal');
+                const restLines = pdf.splitTextToSize(
+                  rest,
+                  indentedWidth
+                ) as string[];
+                for (const line of restLines) {
+                  ensureBodyLineSpace();
+                  pdf.setFont('helvetica', 'normal');
+                  pdf.text(line, textIndentX, y);
+                  y += lineHeightMm;
+                }
+              }
+            }
+          } else {
+            pdf.setFont('helvetica', 'normal');
+            pdf.setFontSize(9.5);
+            const wrappedLines = pdf.splitTextToSize(
+              afterBullet,
+              indentedWidth
+            ) as string[];
+            for (let i = 0; i < wrappedLines.length; i++) {
+              ensureBodyLineSpace();
+              pdf.setFont('helvetica', 'normal');
+              if (i === 0) {
+                pdf.text('•', bulletX, y);
+              }
+              pdf.text(wrappedLines[i], textIndentX, y);
+              y += lineHeightMm;
+            }
+          }
+          continue;
+        }
+
+        const numMatch = para.match(/^(\d+\.)\s+(.*)$/);
+        if (numMatch) {
+          const marker = numMatch[1];
+          const rest = numMatch[2];
+          pdf.setFont('helvetica', 'normal');
+          pdf.setFontSize(9.5);
+          const markerWidth = Math.max(
+            5.5,
+            pdf.getTextWidth(`${marker} `) + 0.5
+          );
+          const numTextX = bulletX + markerWidth;
+          const numMaxWidth = pageWidth - marginX - numTextX;
+          const wrappedLines = pdf.splitTextToSize(rest, numMaxWidth) as string[];
+          for (let i = 0; i < wrappedLines.length; i++) {
+            ensureBodyLineSpace();
+            pdf.setFont('helvetica', 'normal');
+            if (i === 0) {
+              pdf.text(marker, bulletX, y);
+            }
+            pdf.text(wrappedLines[i], numTextX, y);
+            y += lineHeightMm;
+          }
+          continue;
+        }
+
+        pdf.setFont('helvetica', 'normal');
+        pdf.setFontSize(9.5);
+        const wrappedLines = pdf.splitTextToSize(para, contentWidth) as string[];
+        for (const line of wrappedLines) {
+          ensureBodyLineSpace();
+          pdf.setFont('helvetica', 'normal');
+          pdf.text(line, marginX, y);
+          y += lineHeightMm;
+        }
+      }
+      y += 1.5;
+    } else if (isMajorHeading) {
+      y += 1.5;
+    }
   }
 
   // --- Clean Page Footer ---
-  const totalPages = doc.getNumberOfPages();
+  const totalPages = pdf.getNumberOfPages();
   for (let page = 1; page <= totalPages; page++) {
-    doc.setPage(page);
+    pdf.setPage(page);
     const footerY = pageHeight - 10;
-    doc.setDrawColor(220, 226, 234);
-    doc.setLineWidth(0.25);
-    doc.line(marginX, footerY - 4, pageWidth - marginX, footerY - 4);
+    pdf.setDrawColor(220, 226, 234);
+    pdf.setLineWidth(0.25);
+    pdf.line(marginX, footerY - 4, pageWidth - marginX, footerY - 4);
 
-    doc.setFont('helvetica', 'normal');
-    doc.setFontSize(8);
-    doc.setTextColor(100, 116, 139);
-    doc.text(`Page ${page} of ${totalPages}`, pageWidth - marginX, footerY, {
+    pdf.setFont('helvetica', 'normal');
+    pdf.setFontSize(8);
+    pdf.setTextColor(100, 116, 139);
+    pdf.text(`Page ${page} of ${totalPages}`, pageWidth - marginX, footerY, {
       align: 'right',
     });
   }
 
-  return doc;
+  return pdf;
 }
 
 export function getPdfFilename(exam: ExaminationRecord): string {
@@ -403,13 +478,12 @@ export function getPdfFilename(exam: ExaminationRecord): string {
 
 export function downloadReportPdf(
   exam: ExaminationRecord,
-  settings: OctraySettings,
-  template?: ReportTemplate,
-  fieldsOverride?: ReportFields
+  radiologistName: string,
+  doc: JSONContent
 ): string {
-  const structured = buildStructuredReportData(exam, settings, template, fieldsOverride);
-  const doc = createReportPdfDocument(structured);
+  const structured = buildStructuredReportData(exam, radiologistName, doc);
+  const pdf = createReportPdfDocument(structured);
   const filename = getPdfFilename(exam);
-  doc.save(filename);
+  pdf.save(filename);
   return filename;
 }
