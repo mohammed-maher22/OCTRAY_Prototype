@@ -2,6 +2,7 @@ import express, { type Express } from 'express';
 import { requireUser } from './auth.ts';
 import { registerDiagnostics } from './diagnostics.ts';
 import { registerStudyDebug } from './debug.ts';
+import { registerAnalysisDebug } from './analysisRoute.ts';
 
 // A failed background request must never take the whole server down.
 process.on('unhandledRejection', (reason) => console.error('[agent] unhandled rejection', reason));
@@ -13,5 +14,6 @@ export function registerAgentRoutes(app: Express) {
   router.use(requireUser);
   registerDiagnostics(router);
   registerStudyDebug(router);
+  registerAnalysisDebug(router);
   app.use('/api/agent', router);
 }

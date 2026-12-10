@@ -5,6 +5,7 @@ import { Organization, UserProfile } from '../../lib/supabase';
 import { DoctorsPanel } from '../settings/DoctorsPanel';
 import { AiDiagnosticsPanel } from '../settings/AiDiagnosticsPanel';
 import { StudyDebugPanel } from '../settings/StudyDebugPanel';
+import { AnalysisDebugPanel } from '../settings/AnalysisDebugPanel';
 
 interface SettingsScreenProps {
   settings: OctraySettings;
@@ -286,6 +287,7 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
 
           <AiDiagnosticsPanel />
           {isAdmin && <StudyDebugPanel />}
+          {isAdmin && <AnalysisDebugPanel />}
         </div>
       )}
     </div>

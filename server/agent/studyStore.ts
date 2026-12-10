@@ -11,12 +11,16 @@ export const isUuid = (value: unknown): value is string => typeof value === 'str
 interface Entry { key: string; at: number; promise: Promise<Volume> }
 let cached: Entry | null = null; // one volume at a time keeps memory low
 
-async function download(examId: string, accessToken: string): Promise<Volume> {
-  // the user's own token: Row Level Security decides which studies can be read
-  const supabase = createClient(SUPABASE_URL, SUPABASE_PUBLISHABLE_KEY, {
+/** A client that acts as the signed-in user: Row Level Security decides what it can read. */
+export function userClient(accessToken: string) {
+  return createClient(SUPABASE_URL, SUPABASE_PUBLISHABLE_KEY, {
     auth: { persistSession: false, autoRefreshToken: false },
     global: { headers: { Authorization: `Bearer ${accessToken}` } },
   });
+}
+
+async function download(examId: string, accessToken: string): Promise<Volume> {
+  const supabase = userClient(accessToken);
   const { data: file, error } = await supabase
     .from('study_files').select('storage_path, size_bytes').eq('exam_id', examId).limit(1).maybeSingle();
   if (error) throw new Error(error.message);

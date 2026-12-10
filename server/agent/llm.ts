@@ -53,3 +53,73 @@ export async function chat(
   }
   throw lastError;
 }
+
+
+// ---- generic client used by the analysis pipeline -----------------------------------
+
+import type { ChatRequest } from '@openrouter/sdk/models';
+
+export type Part = { type: 'text'; text: string } | { type: 'image_url'; imageUrl: { url: string } };
+export interface ToolCall { id: string; name: string; arguments: string }
+export type Msg =
+  | { role: 'system' | 'user'; content: string | Part[] }
+  | { role: 'assistant'; content: string | null; toolCalls?: { id: string; type: 'function'; function: { name: string; arguments: string } }[] }
+  | { role: 'tool'; toolCallId: string; content: string };
+export interface ToolDef { name: string; description: string; parameters: Record<string, unknown> }
+
+export interface LlmRequest {
+  role: Role;
+  messages: Msg[];
+  tools?: ToolDef[];
+  /** 'auto', or the name of a tool the model must call. */
+  toolChoice?: 'auto' | string;
+  maxTokens?: number;
+  timeoutMs?: number;
+  signal?: AbortSignal;
+}
+export interface LlmReply { text: string; toolCalls: ToolCall[]; model: string; ms: number }
+export interface LlmClient { complete(request: LlmRequest): Promise<LlmReply> }
+
+export const openRouterClient: LlmClient = {
+  async complete(request) {
+    const { primary, fallbacks } = MODELS[request.role];
+    let lastError: unknown;
+    for (const model of [primary, ...fallbacks]) {
+      const started = Date.now();
+      try {
+        const chatRequest = {
+          model,
+          messages: request.messages,
+          stream: false,
+          temperature: 0,
+          maxTokens: request.maxTokens ?? 2000,
+          ...(request.tools ? {
+            tools: request.tools.map((t) => ({ type: 'function' as const, function: t })),
+            toolChoice: request.toolChoice && request.toolChoice !== 'auto'
+              ? { type: 'function' as const, function: { name: request.toolChoice } }
+              : ('auto' as const),
+          } : {}),
+          ...(DENY_DATA_COLLECTION ? { provider: { dataCollection: 'deny' as const } } : {}),
+        } as unknown as ChatRequest & { stream: false };
+        const result = await getClient().chat.send(
+          { chatRequest },
+          { timeoutMs: request.timeoutMs ?? 120_000, ...(request.signal ? { fetchOptions: { signal: request.signal } } : {}) },
+        );
+        const message = result.choices[0]?.message;
+        const content = message?.content;
+        return {
+          text: typeof content === 'string' ? content.trim() : '',
+          toolCalls: (message?.toolCalls ?? []).map((c) => ({ id: c.id, name: c.function.name, arguments: c.function.arguments })),
+          model,
+          ms: Date.now() - started,
+        };
+      } catch (error) {
+        if (request.signal?.aborted) throw error;
+        lastError = error;
+        const status = (error as { statusCode?: number }).statusCode;
+        if (status === undefined || !RETRYABLE.has(status)) throw error;
+      }
+    }
+    throw lastError;
+  },
+};
