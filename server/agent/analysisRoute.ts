@@ -34,7 +34,7 @@ const defaultDeps: AnalysisDeps = {
   },
 };
 
-const running = new Set<string>(); // one analysis at a time per user protects the free daily requests
+let running = false; // one analysis at a time for the whole server protects the shared free daily requests
 
 /** Temporary test route. The orchestrator in step E reuses runAnalysis and stores the events. */
 export function registerAnalysisDebug(router: Router, deps: AnalysisDeps = defaultDeps) {
@@ -44,8 +44,8 @@ export function registerAnalysisDebug(router: Router, deps: AnalysisDeps = defau
     if (!isUuid(examId)) return res.status(400).json({ error: 'Invalid examination id' });
     if (!['with', 'without', 'unknown'].includes(contrast)) return res.status(400).json({ error: 'Contrast must be with, without or unknown' });
     const userId = res.locals.user.id as string;
-    if (running.has(userId)) return res.status(409).json({ error: 'An analysis is already running.' });
-    running.add(userId);
+    if (running) return res.status(409).json({ error: 'An analysis is already running. Try again in a minute.' });
+    running = true;
 
     res.set({ 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-cache, no-transform', Connection: 'keep-alive', 'X-Accel-Buffering': 'no' });
     res.flushHeaders();
@@ -65,7 +65,7 @@ export function registerAnalysisDebug(router: Router, deps: AnalysisDeps = defau
       send({ type: 'error', message: cancelled ? 'Cancelled' : e instanceof Error ? e.message.slice(0, 300) : 'Analysis failed' });
     } finally {
       clearInterval(heartbeat);
-      running.delete(userId);
+      running = false;
       res.end();
     }
   });

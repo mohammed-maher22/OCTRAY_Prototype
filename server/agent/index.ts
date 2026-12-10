@@ -1,5 +1,5 @@
 import express, { type Express } from 'express';
-import { requireUser } from './auth.ts';
+import { requireAdmin, requireUser } from './auth.ts';
 import { registerDiagnostics } from './diagnostics.ts';
 import { registerStudyDebug } from './debug.ts';
 import { registerAnalysisDebug } from './analysisRoute.ts';
@@ -12,6 +12,7 @@ export function registerAgentRoutes(app: Express) {
   const router = express.Router();
   router.use(express.json({ limit: '1mb' }));
   router.use(requireUser);
+  router.use(['/diagnostics', '/debug'], requireAdmin);
   registerDiagnostics(router);
   registerStudyDebug(router);
   registerAnalysisDebug(router);

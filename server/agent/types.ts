@@ -83,7 +83,7 @@ export interface MergedOrgan {
 export type AnalysisEvent =
   | { type: 'step.started'; step: string; label: string }
   | { type: 'step.finished'; step: string; label: string }
-  | { type: 'llm.request'; role: string; model: string; purpose: string; used: number; max: number; ms: number }
+  | { type: 'llm.request'; role: string; model: string; purpose: string; used: number; max: number; ms: number; finishReason?: string; completionTokens?: number; reasoningTokens?: number; note?: string }
   | { type: 'tool.call'; tool: string; summary: string }
   | { type: 'observation'; organ: OrganKey; status: Status; visibility: Visibility; confidence: Confidence; slices: number[]; pass: string }
   | { type: 'flag'; severity: 'critical' | 'important'; message: string; organ?: OrganKey; slice?: number }

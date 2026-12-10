@@ -1,9 +1,9 @@
 import assert from 'node:assert/strict';
 import { gzipSync } from 'node:zlib';
-import { parseNifti } from './server/agent/volume.ts';
-import { runAnalysis, MAX_REQUESTS } from './server/agent/analysis.ts';
-import type { LlmClient, LlmRequest, LlmReply } from './server/agent/llm.ts';
-import type { AnalysisEvent } from './server/agent/types.ts';
+import { parseNifti } from './volume.ts';
+import { runAnalysis, MAX_REQUESTS } from './analysis.ts';
+import type { LlmClient, LlmRequest, LlmReply } from './llm.ts';
+import type { AnalysisEvent } from './types.ts';
 
 // synthetic CT: 64 x 64 x 200 voxels of 3 mm, HU values
 function makeNifti(nx: number, ny: number, nz: number) {
@@ -120,10 +120,51 @@ const ctx = { volume, patient: { age: 50, sex: 'M' as const, indication: 'pain' 
   assert.ok(r.organs.every((o) => o.coverage !== 'covered'), 'nothing is claimed as covered without evidence');
   console.log('mute model handled, requests', r.requestsUsed, 'warnings', r.warnings.length);
 }
+// scenario 4b: a model that runs out of tokens while thinking gets a second try with more room
+{
+  const inner = fake().client;
+  let truncated = 0;
+  const model: LlmClient = {
+    async complete(req) {
+      if ((req.maxTokens ?? 0) < 12000) { truncated++; return { text: '', toolCalls: [], model: 'thinker', ms: 1, finishReason: 'length', completionTokens: req.maxTokens }; }
+      return inner.complete(req);
+    },
+  };
+  const events: AnalysisEvent[] = [];
+  const r = await runAnalysis(ctx, model, (e) => events.push(e));
+  const by = Object.fromEntries(r.organs.map((o) => [o.organ, o]));
+  assert.equal(truncated, 1, 'only the first call wastes a request; later calls start with more room');
+  assert.equal(by.liver.coverage, 'covered', 'results arrive after the retry with more tokens');
+  assert.ok(events.some((e) => e.type === 'llm.request' && e.finishReason === 'length'), 'truncation is visible in the log');
+  console.log('truncation recovered, requests', r.requestsUsed, 'truncated', truncated);
+}
+// scenario 4c: a model that writes the JSON in plain text instead of calling the tool
+{
+  const inner = fake().client;
+  const model: LlmClient = {
+    async complete(req) {
+      const reply = await inner.complete(req);
+      const tc = reply.toolCalls.find((t) => t.name.startsWith('submit_'));
+      return tc ? { ...reply, text: 'Here is my answer:\n```json\n' + tc.arguments + '\n```', toolCalls: [] } : reply;
+    },
+  };
+  const r = await runAnalysis(ctx, model, () => {});
+  const by = Object.fromEntries(r.organs.map((o) => [o.organ, o]));
+  assert.equal(by.liver.coverage, 'covered'); assert.equal(by.bladder.coverage, 'out_of_scope');
+  assert.equal(r.warnings.length, 0);
+  console.log('json-in-text accepted, requests', r.requestsUsed);
+}
+// scenario 4d: the failure message explains what the model did
+{
+  const mute: LlmClient = { complete: async () => ({ text: 'I see a CT scan of the abdomen.', toolCalls: [], model: 'mute', ms: 1, finishReason: 'stop', completionTokens: 12 }) };
+  const r = await runAnalysis(ctx, mute, () => {});
+  assert.ok(r.warnings.some((w) => /finish stop, 12 tokens, said: "I see a CT scan/.test(w)), r.warnings.join(' | '));
+  console.log('diagnostic warning:', r.warnings[0]);
+}
 // scenario 5: the streaming route
 {
   const express = (await import('express')).default;
-  const { registerAnalysisDebug } = await import('./server/agent/analysisRoute.ts');
+  const { registerAnalysisDebug } = await import('./analysisRoute.ts');
   const app = express(); const router = express.Router();
   router.use((_q, res, next) => { res.locals.user = { id: 'u1' }; res.locals.accessToken = 't'; next(); });
   registerAnalysisDebug(router, { llm: fake().client, load: async (_e, _u, _t, contrast) => ({ ...ctx, contrast }) });

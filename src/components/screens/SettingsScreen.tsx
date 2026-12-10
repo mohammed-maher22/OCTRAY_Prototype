@@ -285,7 +285,7 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
         </div>
           </form>
 
-          <AiDiagnosticsPanel />
+          {isAdmin && <AiDiagnosticsPanel />}
           {isAdmin && <StudyDebugPanel />}
           {isAdmin && <AnalysisDebugPanel />}
         </div>

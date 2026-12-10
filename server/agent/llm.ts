@@ -1,5 +1,5 @@
 import { OpenRouter } from '@openrouter/sdk';
-import { DENY_DATA_COLLECTION, MODELS, type Role } from './config.ts';
+import { DENY_DATA_COLLECTION, MODELS, REASONING_EFFORT, type Role } from './config.ts';
 
 let client: OpenRouter | null = null;
 
@@ -77,7 +77,16 @@ export interface LlmRequest {
   timeoutMs?: number;
   signal?: AbortSignal;
 }
-export interface LlmReply { text: string; toolCalls: ToolCall[]; model: string; ms: number }
+export interface LlmReply {
+  text: string;
+  toolCalls: ToolCall[];
+  model: string;
+  ms: number;
+  /** Why the model stopped: "stop", "tool_calls", or "length" when it ran out of tokens. */
+  finishReason?: string;
+  completionTokens?: number;
+  reasoningTokens?: number;
+}
 export interface LlmClient { complete(request: LlmRequest): Promise<LlmReply> }
 
 export const openRouterClient: LlmClient = {
@@ -91,8 +100,9 @@ export const openRouterClient: LlmClient = {
           model,
           messages: request.messages,
           stream: false,
-          temperature: 0,
-          maxTokens: request.maxTokens ?? 2000,
+          maxTokens: request.maxTokens ?? 4000,
+          // Reasoning models spend their token budget on thinking first. Keep it short so the answer fits.
+          reasoning: { effort: REASONING_EFFORT },
           ...(request.tools ? {
             tools: request.tools.map((t) => ({ type: 'function' as const, function: t })),
             toolChoice: request.toolChoice && request.toolChoice !== 'auto'
@@ -105,9 +115,13 @@ export const openRouterClient: LlmClient = {
           { chatRequest },
           { timeoutMs: request.timeoutMs ?? 120_000, ...(request.signal ? { fetchOptions: { signal: request.signal } } : {}) },
         );
-        const message = result.choices[0]?.message;
+        const choice = result.choices[0];
+        const message = choice?.message;
         const content = message?.content;
         return {
+          finishReason: choice?.finishReason ?? undefined,
+          completionTokens: result.usage?.completionTokens,
+          reasoningTokens: result.usage?.completionTokensDetails?.reasoningTokens ?? undefined,
           text: typeof content === 'string' ? content.trim() : '',
           toolCalls: (message?.toolCalls ?? []).map((c) => ({ id: c.id, name: c.function.name, arguments: c.function.arguments })),
           model,

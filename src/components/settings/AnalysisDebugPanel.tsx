@@ -19,7 +19,7 @@ function describe(e: AgentEvent): string | null {
   switch (e.type) {
     case 'step.started': return `> ${text('label')}`;
     case 'step.finished': return `  done: ${text('label')}`;
-    case 'llm.request': return `  request ${text('used')}/${text('max')} (${text('purpose')}, ${text('model')}, ${text('ms')} ms)`;
+    case 'llm.request': return `  request ${text('used')}/${text('max')} (${text('purpose')}, ${text('model')}, ${text('ms')} ms, ${text('finishReason') || 'no finish reason'}, ${text('completionTokens') || '?'} tokens${e.reasoningTokens ? `, ${text('reasoningTokens')} thinking` : ''})${e.note ? `\n    ${text('note')}` : ''}`;
     case 'tool.call': return `  ${text('tool')}: ${text('summary')}`;
     case 'observation': return `  ${text('organ')}: ${text('status')}, ${text('visibility')}, ${text('confidence')} confidence${(e.slices as number[]).length ? `, slices ${(e.slices as number[]).join(', ')}` : ''}`;
     case 'flag': return `  FLAG (${text('severity')}): ${text('message')}`;

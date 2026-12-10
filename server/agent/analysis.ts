@@ -42,7 +42,8 @@ const parts = (text: string, images: ViewImage[]): Part[] => [
 
 /** Counts every request, enforces the budget, and reports each request as an event. */
 function countedClient(llm: LlmClient, ctx: AnalysisContext, emit: Emit) {
-  const state = { used: 0 };
+  // grows once a model runs out of tokens, so later calls do not waste a request on the same mistake
+  const state = { used: 0, maxTokens: 4000 };
   return {
     state,
     async complete(request: Parameters<LlmClient['complete']>[0], purpose: string): Promise<LlmReply> {
@@ -50,7 +51,12 @@ function countedClient(llm: LlmClient, ctx: AnalysisContext, emit: Emit) {
       if (state.used >= MAX_REQUESTS) throw new AnalysisError('Request budget for one analysis was reached.');
       state.used++;
       const reply = await llm.complete({ ...request, signal: ctx.signal });
-      emit({ type: 'llm.request', role: request.role, model: reply.model, purpose, used: state.used, max: MAX_REQUESTS, ms: reply.ms });
+      emit({
+        type: 'llm.request', role: request.role, model: reply.model, purpose, used: state.used, max: MAX_REQUESTS, ms: reply.ms,
+        finishReason: reply.finishReason, completionTokens: reply.completionTokens, reasoningTokens: reply.reasoningTokens,
+        // when the model gave no tool call, show what it said so the cause is visible
+        ...(reply.toolCalls.length || !reply.text ? {} : { note: `answered in text: "${reply.text.slice(0, 140).replace(/\s+/g, ' ')}"` }),
+      });
       return reply;
     },
   };
@@ -67,6 +73,21 @@ interface Conversation<T> {
   zoom?: (args: z.infer<typeof GetSlicesSchema>) => { text: string; images: ViewImage[] };
 }
 
+/** Some free models answer with JSON in plain text instead of calling the tool. Accept it when it fits the schema. */
+function jsonFromText<T>(text: string, schema: ZodType<T>): T | null {
+  const start = text.indexOf('{');
+  const end = text.lastIndexOf('}');
+  if (start < 0 || end <= start) return null;
+  try {
+    const parsed = schema.safeParse(JSON.parse(text.slice(start, end + 1)));
+    return parsed.success ? parsed.data : null;
+  } catch {
+    return null;
+  }
+}
+
+const GROWN_MAX_TOKENS = 12000;
+
 /** Runs one model conversation until it returns valid data for the final tool. */
 async function converse<T>(client: Counted, c: Conversation<T>): Promise<T> {
   const messages: Msg[] = [{ role: 'system', content: c.system }, { role: 'user', content: c.user }];
@@ -75,11 +96,25 @@ async function converse<T>(client: Counted, c: Conversation<T>): Promise<T> {
   let corrected = false;
   let nudged = false;
   let forceFinal = !c.zoom;
-  for (let round = 0; round < 6; round++) {
+  let grown = client.state.maxTokens >= GROWN_MAX_TOKENS;
+  let last = '';
+  for (let round = 0; round < 7; round++) {
     const reply = await client.complete(
-      { role: 'analyst', messages, tools, toolChoice: forceFinal ? c.finalTool.name : 'auto' }, c.purpose);
+      { role: 'analyst', messages, tools, toolChoice: forceFinal ? c.finalTool.name : 'auto', maxTokens: client.state.maxTokens }, c.purpose);
+    last = `finish ${reply.finishReason ?? 'unknown'}, ${reply.completionTokens ?? '?'} tokens${reply.reasoningTokens ? ` (${reply.reasoningTokens} thinking)` : ''}${reply.text ? `, said: "${reply.text.slice(0, 80).replace(/\s+/g, ' ')}"` : ''}`;
+
+    // the model ran out of tokens (usually while thinking): ask again with more room, once
+    if (reply.finishReason === 'length' && !grown) {
+      grown = true;
+      client.state.maxTokens = GROWN_MAX_TOKENS;
+      continue;
+    }
     const final = reply.toolCalls.find((t) => t.name === c.finalTool.name);
     const zoom = reply.toolCalls.find((t) => t.name === GET_SLICES.name);
+    if (!final && !zoom) {
+      const fromText = jsonFromText(reply.text, c.schema);
+      if (fromText) return fromText;
+    }
 
     if (final) {
       let parsed: ReturnType<ZodType<T>['safeParse']>;
@@ -118,12 +153,12 @@ async function converse<T>(client: Counted, c: Conversation<T>): Promise<T> {
       );
       continue;
     }
-    if (nudged) throw new AnalysisError('The model did not call the required tool.');
+    if (nudged) throw new AnalysisError(`The model did not call the required tool (${last}).`);
     nudged = true;
     forceFinal = true;
     messages.push({ role: 'assistant', content: reply.text || '(no answer)' }, { role: 'user', content: `Call ${c.finalTool.name} now.` });
   }
-  throw new AnalysisError('The model did not finish in time.');
+  throw new AnalysisError(`The model did not finish (${last}).`);
 }
 
 export async function runAnalysis(ctx: AnalysisContext, llm: LlmClient, emit: Emit): Promise<AnalysisResult> {
@@ -167,7 +202,7 @@ export async function runAnalysis(ctx: AnalysisContext, llm: LlmClient, emit: Em
     });
   } catch (e) {
     if (e instanceof AnalysisError && e.message === 'Cancelled') throw e;
-    warn('The overview failed, so the whole study is analysed without organ positions.');
+    warn(`The overview failed, so the whole study is analysed without organ positions. ${e instanceof Error ? e.message : ''}`.trim());
   }
   const scan = overviewScan(overview);
   const lungTop = overview?.lung_bases_top_fraction;

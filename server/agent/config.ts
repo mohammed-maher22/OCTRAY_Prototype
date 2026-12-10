@@ -44,3 +44,9 @@ export const SUPABASE_PUBLISHABLE_KEY = env(
 
 // Set OPENROUTER_DENY_DATA_COLLECTION=true to skip providers that may train on prompts.
 export const DENY_DATA_COLLECTION = process.env.OPENROUTER_DENY_DATA_COLLECTION === 'true';
+
+/** How much the models may think before answering: none, minimal, low or medium. Lower is faster and cheaper. */
+const EFFORTS = ['none', 'minimal', 'low', 'medium'] as const;
+const requested = process.env.REASONING_EFFORT?.trim();
+export const REASONING_EFFORT: (typeof EFFORTS)[number] =
+  (EFFORTS as readonly string[]).includes(requested ?? '') ? (requested as (typeof EFFORTS)[number]) : 'low';
